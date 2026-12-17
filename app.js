@@ -598,7 +598,7 @@ const acts = {
       if (!checkNewPin(f)) return false;
       pinHash(tidy(f.code), db.recovery.salt).then(async h => {
         if (h !== db.recovery.hash) return alert('That recovery code is not right.');
-        await setPin(f.a); unlocked = true; render();
+        await setPin(f.a); unlocked = true; lastActive = Date.now(); render();
         alert('PIN reset. That code is now used up, so here is a new one.');
         newRecoveryCode();
       });
@@ -606,7 +606,7 @@ const acts = {
   },
   unlock: () => form('Enter your PIN', [{ name: 'pin', label: 'PIN', type: 'password', digits: true, required: true }], f => {
     const want = currentPin();
-    pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return alert('Wrong PIN.'); unlocked = true; render(); });
+    pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return alert('Wrong PIN.'); unlocked = true; lastActive = Date.now(); render(); });
   }, 'Unlock'),
   names: () => form('Names', [
     { name: 'ownerName', label: 'Owner name (shown to the worker)', value: S.ownerName, required: true },
@@ -1003,11 +1003,17 @@ function render() {
 
 document.addEventListener('input', e => { if (e.target.id === 'find') { queries[tab] = e.target.value; filterRules(); } });
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset.id); });
-// Lock PIN-protected screens whenever the app is left (but not while a share sheet or file picker is up).
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (!busy && db && currentPin()) { unlocked = false; $('#dlg').close(); render(); } }
-  else if (!$('#dlg').open) render();
-});
+/* Once the PIN is entered the app stays unlocked until it has been idle for 5 minutes.
+   Leaving the app counts as idle time, so coming back after 5 minutes asks for the PIN again. */
+const IDLE_MS = 5 * 60 * 1000;
+let lastActive = Date.now();
+function lockIfIdle() {
+  if (busy) { lastActive = Date.now(); return; } // a share sheet or file picker is open
+  if (db && unlocked && currentPin() && Date.now() - lastActive >= IDLE_MS) { unlocked = false; $('#dlg').close(); render(); }
+}
+['pointerdown', 'keydown', 'input', 'scroll', 'touchstart'].forEach(t => document.addEventListener(t, () => { lockIfIdle(); if (unlocked) lastActive = Date.now(); }, { capture: true, passive: true }));
+setInterval(lockIfIdle, 10000);
+document.addEventListener('visibilitychange', () => { lockIfIdle(); if (!document.hidden && !$('#dlg').open) render(); });
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 setInterval(() => { if (db && !document.hidden && !$('#dlg').open && tab !== 'Rules' && document.activeElement.id !== 'find') render(); }, 30000);
 /* Updates. A new version installs in the background; "Reload app" switches to it. */

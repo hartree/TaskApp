@@ -94,5 +94,8 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 ## One-off tasks
 - On **Tasks**, **One-off task** sends a single task with details and an optional deadline straight to the worker. It is not added to your task list.
 
+## Locking
+- Once you enter a PIN, the app stays unlocked until it has been idle for 5 minutes. Time spent away from the app counts as idle. **Lock** on the Sync tab locks it straight away.
+
 ## Updating
 Upload the new files over the old ones. Then tap **Sync** > **Reload app** on each phone (or the **A new version is ready** notice). Your data is kept.
