@@ -1,0 +1,1049 @@
+'use strict';
+const L = Logic, KEY = 'points-pact-v2';
+const $ = q => document.querySelector(q);
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + '-' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('');
+const today = () => L.day(new Date());
+const nice = s => new Date(s.length === 10 ? s + 'T12:00' : s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+const pts = n => `${n} pt${Math.abs(n) === 1 ? '' : 's'}`;
+
+let db = null, S = null, tab = null, unlocked = false;
+try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) { db = null; }
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  catch (e) { alert('Could not save on this phone. Check free storage, and that you are not in Private Browsing.'); }
+}
+const stamp = (type, d) => ({ id: uid(), at: new Date().toISOString(), type, d });
+/* Owner: write to the record. */
+function emit(type, d) {
+  if (db.role !== 'owner') return;
+  db.events.push(stamp(type, d));
+  S = L.build(db.events, db.queue);
+  save(); render();
+}
+/* Worker: ask the owner. */
+function ask(type, d) { db.requests.push(stamp(type, d)); save(); render(); }
+function decide(r, ok, extra = {}) {
+  db.queue = db.queue.filter(q => q.id !== r.id);
+  emit('decide', { reqId: r.id, ok, what: describe(r), req: ok ? { type: r.type, at: r.at, d: { ...r.d, ...extra.d } } : null, reason: extra.reason || '' });
+}
+const queued = id => db.queue.find(q => q.id === id);
+const PRIVATE = ['fine.save', 'bonus.save'];
+const shared = e => !PRIVATE.includes(e.type);
+const unsent = () => { if (db.role === 'owner' && mark() === db.savedMark) return 0; const k = new Set(db.sent); const n = (db.role === 'owner' ? db.events : db.requests).filter(e => !k.has(e.id)).length; return db.role === 'owner' ? Math.max(1, n) : n; };
+const items = kind => [...S.items.values()].filter(i => i.kind === kind && !i.archived);
+const jobs = (...st) => [...S.jobs.values()].filter(j => st.includes(j.status)).sort((a, b) => b.at.localeCompare(a.at));
+const buys = (...st) => [...S.buys.values()].filter(b => st.includes(b.status)).sort((a, b) => b.at.localeCompare(a.at));
+
+/* ---------- small UI helpers ---------- */
+let appVersion = '';
+const btn = (label, act, id, cls = '') => `<button type="button" class="${cls}" data-act="${act}" data-id="${esc(id || '')}">${esc(label)}</button>`;
+const card = (title, badge, body, actions = '', cls = '') => `<article class="${cls}"><div class="row"><h3>${esc(title)}</h3>${badge ? `<b class="badge">${esc(badge)}</b>` : ''}</div>${body}${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
+const p = t => (t ? `<p>${esc(t)}</p>` : '');
+const section = (title, list, empty) => `<h2>${title}</h2>${list.length ? list.join('') : `<p class="empty">${empty}</p>`}`;
+
+function form(title, fields, onOk, okLabel = 'Save') {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form><h2>${esc(title)}</h2>${fields.map(f => {
+    const v = f.value == null ? '' : f.value;
+    if (f.type === 'note') return p(f.label);
+    if (f.type === 'select') return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map(([val, l]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+    if (f.type === 'textarea') return `<label>${esc(f.label)}<textarea name="${f.name}" rows="3"${f.required ? ' required' : ''}>${esc(v)}</textarea></label>`;
+    if (f.type === 'password') return `<div class="pw"><label>${esc(f.label)}<input name="${f.name}" type="password"${f.digits ? ' inputmode="numeric" pattern="[0-9]*"' : ''} maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false"${f.required ? ' required' : ''}></label><button type="button" class="quiet" data-reveal="${f.name}" aria-pressed="false">Show</button></div>`;
+    const extra = f.type === 'number' ? ` step="1" inputmode="${f.signed ? 'text' : 'numeric'}"${f.signed ? '' : ' min="0"'} max="1000000"` : ' maxlength="200"';
+    return `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || 'text'}" value="${esc(v)}"${extra}${f.required ? ' required' : ''}></label>`;
+  }).join('')}<div class="actions"><button type="submit">${esc(okLabel)}</button><button type="button" class="quiet" data-close>Cancel</button></div></form>`;
+  const el = dlg.querySelector('form');
+  el.onsubmit = ev => {
+    ev.preventDefault();
+    if (onOk(Object.fromEntries(new FormData(el)), el) !== false) dlg.close();
+  };
+  el.querySelectorAll('[data-reveal]').forEach(b => {
+    b.onclick = () => {
+      const input = el.elements.namedItem(b.dataset.reveal), show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      b.textContent = show ? 'Hide' : 'Show';
+      b.setAttribute('aria-pressed', String(show));
+    };
+  });
+  dlg.querySelector('[data-close]').onclick = () => dlg.close();
+  dlg.showModal();
+  return el;
+}
+
+/* ---------- moving updates between phones (always encrypted) ---------- */
+let secret = null, ownerSecret = null, busy = false; // each { key, salt }
+Crypt.load().then(k => { secret = k || null; }).catch(() => {});
+Crypt.load('owner').then(k => { ownerSecret = k || null; }).catch(() => {});
+async function keep(k, name = 'key') {
+  if (name === 'owner') ownerSecret = k; else secret = k;
+  try { await Crypt.keep(k, name); } catch (e) { alert('The key could not be saved, so you will be asked for the passphrase again next time.'); }
+}
+async function samePassphrase(passphrase, other) {
+  if (!other) return false;
+  try { await Crypt.open(await Crypt.derive(passphrase, other.salt), JSON.parse(await Crypt.seal(other, 1))); return true; } catch (e) { return false; }
+}
+/* which: 'key' = shared with the worker, 'owner' = the owner's devices only */
+function choosePassphrase(which, changing) {
+  const own = which === 'owner';
+  form(own ? (changing ? 'New owner passphrase' : 'Choose your owner passphrase') : (changing ? 'New shared passphrase' : 'Choose a shared passphrase'), [
+    ...(changing ? [{ name: 'pin', label: 'Your owner PIN', type: 'password', digits: true, required: true }] : []),
+    { type: 'note', label: own ? 'This protects your private half of the owner file and sets up your other devices. Make it different from the shared one and never tell the worker. It cannot be recovered.'
+      : 'This is the one the worker knows. Use four or more random words, tell them face to face, and keep a note of it. It cannot be recovered.' },
+    { name: 'a', label: 'Passphrase (12 characters or more)', type: 'password', required: true },
+    { name: 'b', label: 'Type it again', type: 'password', required: true }
+  ], f => {
+    if (f.a.trim().length < 12) { alert('Use at least 12 characters.'); return false; }
+    if (f.a !== f.b) { alert('The two do not match.'); return false; }
+    (async () => {
+      if (changing && !(await pinOk(f.pin))) return alert('Wrong PIN. The passphrase has not changed.');
+      if (await samePassphrase(f.a, own ? secret : ownerSecret)) return alert('The owner and shared passphrases must be different.');
+      await keep(await Crypt.derive(f.a, Crypt.newSalt()), which);
+      if (!changing) return alert('Passphrase set. Now tap the button again.');
+      db.savedMark = null; save(); render();
+      alert('Passphrase changed. Save the owner file now.');
+    })();
+  }, changing ? 'Change passphrase' : 'Set passphrase');
+}
+
+/* ----- the files -----
+   Owner file: { shared: what the worker may read, private: the whole owner state }.
+   Worker file: that device's requests only. */
+const mark = () => JSON.stringify([db.events.map(e => e.id), db.queue.map(q => q.id), db.pin.hash, db.recovery && db.recovery.hash]);
+async function ownerFile() {
+  syncWarnings();
+  const saveId = uid(), history = [...(db.history || []), db.saveId].filter(Boolean).slice(-50);
+  const shared_ = { kind: 'update', role: 'owner', pairId: db.pairId, events: db.events.filter(shared), pending: db.queue, history, saveId };
+  const priv = { kind: 'owner', pairId: db.pairId, events: db.events, queue: db.queue, pin: db.pin, recovery: db.recovery, saveId, history };
+  const text = JSON.stringify({ app: 'points-pact', v: 3, shared: await Crypt.seal(secret, shared_), private: await Crypt.seal(ownerSecret, priv) });
+  const snapshot = mark(), ids = db.events.map(e => e.id);
+  return { text, name: 'task-track-owner.txt', done: () => { db.saveId = saveId; db.history = history; db.savedMark = snapshot; markSent(ids); } };
+}
+async function workerFile() {
+  if (!db.device) { db.device = uid().slice(-4); save(); }
+  const ids = db.requests.map(r => r.id);
+  const text = await Crypt.seal(secret, { kind: 'update', role: 'worker', pairId: db.pairId, requests: db.requests });
+  return { text, name: `task-track-worker-${db.device}.txt`, done: () => markSent(ids) };
+}
+function markSent(ids) { db.sent = ids; db.lastSent = new Date().toISOString(); save(); render(); }
+async function deliver(file) {
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    busy = true;
+    try { await navigator.share({ files: [file] }); }
+    catch (e) { if (e.name !== 'AbortError') alert('Sharing failed. Please try again.'); return false; }
+    finally { busy = false; }
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  return true;
+}
+function ready() {
+  if (db.role === 'worker') { if (!secret) alert("Import the owner's latest file first, and enter the shared passphrase."); return !!secret; }
+  if (!secret) { choosePassphrase('key'); return false; }
+  if (!ownerSecret) { choosePassphrase('owner'); return false; }
+  return true;
+}
+async function sendFile() {
+  if (!ready()) return;
+  const out = await (db.role === 'owner' ? ownerFile() : workerFile());
+  if (await deliver(new File([out.text], out.name, { type: 'text/plain' }))) out.done();
+}
+async function copyText() {
+  if (!ready()) return;
+  const out = await (db.role === 'owner' ? ownerFile() : workerFile());
+  try { await navigator.clipboard.writeText(out.text); out.done(); alert('Copied. Paste it into a message.'); }
+  catch (e) { form('Copy this text', [{ name: 't', label: 'Select all, then copy', type: 'textarea', value: out.text }], () => {}, 'Done'); }
+}
+
+/* Decrypt with a saved key if it fits, otherwise ask for the passphrase. */
+function unlockBox(text, saved, title, then) {
+  let box;
+  try { box = JSON.parse(text); } catch (e) { box = null; }
+  if (!box || box.app !== 'points-pact' || box.v !== 2 || typeof box.salt !== 'string' || typeof box.iv !== 'string' || typeof box.data !== 'string') return alert('That is not a complete Task Track file.');
+  if (saved && saved.salt === box.salt) {
+    return Crypt.open(saved, box).then(m => then(m, saved), () => alert('This file is damaged or has been altered, so it was not imported.'));
+  }
+  form(title, [{ name: 'a', label: 'Passphrase', type: 'password', required: true }], f => {
+    (async () => {
+      let k, m;
+      try { k = await Crypt.derive(f.a, box.salt); m = await Crypt.open(k, box); }
+      catch (e) { return alert('Wrong passphrase, or the file has been altered.'); }
+      then(m, k);
+    })();
+  }, 'Unlock');
+}
+function receive(text, mode) {
+  let box;
+  try { box = JSON.parse(text.trim()); } catch (e) { return alert('That is not a complete Task Track file.'); }
+  if (box && box.app === 'points-pact' && box.v === 3) {
+    if (mode === 'owner' || (db && db.role === 'owner')) {
+      return unlockBox(box.private, ownerSecret, 'Enter your owner passphrase', (m, k) => loadOwner(m, k, box.shared));
+    }
+    return unlockBox(box.shared, secret, 'Enter the shared passphrase', (m, k) => apply(m, k, mode));
+  }
+  // a backup saved by an earlier version can still set up an owner device
+  if (mode === 'owner') return unlockBox(text.trim(), null, 'Enter the owner backup passphrase', (m, k) => apply(m, k, 'restore'));
+  if (!db || db.role !== 'owner') return alert("Choose the owner's file, task-track-owner.txt.");
+  return unlockBox(text.trim(), secret, 'Enter the shared passphrase', (m, k) => apply(m, k, mode));
+}
+/* Owner: take the whole state from the owner file (another device saved it). */
+function loadOwner(m, k, sharedText) {
+  const list = (a, ok) => Array.isArray(a) && a.every(ok);
+  if (!m || m.kind !== 'owner' || typeof m.pairId !== 'string' || !list(m.events, L.validEvent) || !list(m.queue, L.validRequest) || !list(m.history, h => typeof h === 'string') || !m.pin) return alert('That is not a Task Track owner file.');
+  if (db) {
+    if (m.pairId !== db.pairId) return alert('This file belongs to a different owner and worker pair, so it was not loaded.');
+    const dirty = mark() !== db.savedMark;
+    if (m.saveId === db.saveId && !dirty) return alert('Already up to date.');
+    const newer = !!db.saveId && (m.saveId === db.saveId || m.history.includes(db.saveId));
+    if ((dirty || !newer) && !confirm('Loading this file will throw away changes on this phone that are not in it (it may be older than what you have). Load it anyway?')) return;
+  }
+  const samePin = !!db && db.pin.hash === m.pin.hash;
+  db = { role: 'owner', pairId: m.pairId, events: m.events, queue: m.queue, pin: m.pin, recovery: m.recovery, saveId: m.saveId, history: m.history, sent: m.events.map(e => e.id) };
+  if (!samePin) unlocked = false;
+  db.savedMark = mark();
+  keep(k, 'owner'); save(); tab = null; render();
+  unlockBox(sharedText, secret, 'Now enter the shared passphrase', (_, sk) => { if (!secret || secret.salt !== sk.salt) keep(sk); alert('This device now matches the owner file.'); });
+}
+function apply(m, k, mode) {
+  const bad = () => alert('That is not the right kind of Task Track file.');
+  if (!m || typeof m.pairId !== 'string') return bad();
+  const list = (a, ok) => Array.isArray(a) && a.every(ok);
+  if (mode === 'restore') {
+    if (db || m.kind !== 'backup' || m.role !== 'owner' || !list(m.events, L.validEvent) || !list(m.queue, L.validRequest) || !m.pin) return bad();
+    db = { role: 'owner', pairId: m.pairId, events: m.events, queue: m.queue, pin: m.pin, recovery: m.recovery, sent: [] };
+    save(); tab = null; return render();
+  }
+  if (m.kind !== 'update') return bad();
+  if (mode === 'reconcile-keep' || mode === 'reconcile-drop') return reconcile(m, k, mode === 'reconcile-keep');
+  if (db && m.pairId !== db.pairId) return alert('This file belongs to a different owner and worker pair, so it was not imported.');
+
+  if (db && db.role === 'owner') {
+    // Only requests are ever read from the worker. Anything else is ignored.
+    if (m.role !== 'worker' || !Array.isArray(m.requests)) return bad();
+    const seen = new Set([...S.decided, ...db.queue.map(q => q.id)]);
+    const fresh = m.requests.filter(r => L.validRequest(r) && !seen.has(r.id)).map(r => ({ id: r.id, at: r.at, type: r.type, d: r.d }));
+    db.queue.push(...fresh);
+    if (!secret) keep(k);
+    save(); tab = 'Inbox'; render();
+    return alert(fresh.length ? `${fresh.length} request${fresh.length === 1 ? '' : 's'} waiting for your approval.` : 'No new requests.');
+  }
+  if (m.role !== 'owner' || !list(m.events, L.validEvent)) return bad();
+  if (db) {
+    const incoming = new Set(m.events.map(e => e.id));
+    if (!db.events.every(e => incoming.has(e.id))) return alert('That file is older than what you already have, so it was not imported.');
+  }
+  const first = !db;
+  if (first) db = { role: 'worker', pairId: m.pairId, events: [], requests: [], sent: [] };
+  const before = L.build(db.events);
+  const oldPin = JSON.stringify(L.build(db.events).workerPin);
+  db.events = m.events;
+  if (JSON.stringify(L.build(db.events).workerPin) !== oldPin) unlocked = false;
+  const decided = L.build(db.events).decided;
+  db.requests = db.requests.filter(r => !decided.has(r.id));
+  db.others = (m.pending || []).filter(L.validRequest);
+  const told = first ? '' : noteOutcomes(before, L.build(db.events));
+  keep(k); save(); render();
+  alert('Updated from the owner.' + (told ? '\n' + told : ''));
+}
+/* Worker: tell them what the owner has decided about their purchases since the last sync. */
+const OUTCOME = { approved: 'Approved', delivered: 'Approved', declined: 'Declined', countered: 'New price suggested' };
+const news = () => (db.news || []).map(id => S.buys.get(id)).filter(b => b && OUTCOME[b.status]);
+function noteOutcomes(before, after) {
+  const fresh = [...after.buys.values()].filter(b => OUTCOME[b.status] && OUTCOME[(before.buys.get(b.id) || {}).status] !== OUTCOME[b.status]);
+  db.news = [...new Set([...(db.news || []), ...fresh.map(b => b.id)])];
+  return fresh.map(b => `\n${OUTCOME[b.status]}: ${b.title} (${b.cost} pts)`).join('');
+}
+/* Worker: everything waiting for the owner, from this device or (via the owner file) another. */
+const waiting = () => [...new Map([...(db.others || []), ...db.requests].map(r => [r.id, r])).values()].sort((a, b) => a.at.localeCompare(b.at));
+/* Worker: replace everything with the owner's copy, even if it is older
+   (for example after the owner restored a backup) or newly set up. */
+function reconcile(m, k, keepWaiting) {
+  if (db.role !== 'worker' || m.role !== 'owner' || !Array.isArray(m.events) || !m.events.every(L.validEvent)) return alert("Choose the owner's file, task-track-owner.txt.");
+  const newPair = m.pairId !== db.pairId;
+  if (newPair && !confirm('This file is from a different owner setup. Replace everything on this phone with it? Waiting requests will be removed.')) return;
+  const record = L.build(m.events), waiting_ = [];
+  if (keepWaiting && !newPair) {
+    // keep only requests that still make sense against the owner's record, in order
+    for (const r of db.requests) if (!record.decided.has(r.id) && L.can(L.preview(m.events, waiting_), r)) waiting_.push(r);
+  }
+  const removed = db.requests.length - waiting_.length;
+  const told = newPair ? '' : noteOutcomes(L.build(db.events), record);
+  if (newPair) db.news = [];
+  if (JSON.stringify(L.build(db.events).workerPin) !== JSON.stringify(record.workerPin)) unlocked = false;
+  db.pairId = m.pairId; db.events = m.events; db.requests = waiting_; db.sent = db.sent.filter(id => waiting_.some(r => r.id === id));
+  db.others = (m.pending || []).filter(L.validRequest);
+  keep(k); save(); tab = null; render();
+  alert(`Now matching the owner. Points: ${record.balance}. Requests still waiting: ${waiting_.length}. Removed: ${removed}.` + (told ? '\n' + told : ''));
+}
+// The input has to be part of the page: iPhone Safari can ignore a detached one.
+function pickFile(mode) {
+  const old = document.getElementById('picker'); if (old) old.remove();
+  const i = document.createElement('input');
+  i.type = 'file'; i.id = 'picker';
+  i.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(i);
+  busy = true;
+  const done = () => { setTimeout(() => { busy = false; }, 500); };
+  i.addEventListener('cancel', () => { done(); i.remove(); });
+  i.addEventListener('change', async () => {
+    done(); const f = i.files[0]; i.remove(); if (!f) return;
+    if (f.size > 4e6) return alert('That file is too large.');
+    let text;
+    try { text = await f.text(); } catch (e) { return alert('The file could not be read. In the Files app, open the shared folder and wait for it to download, then try again.'); }
+    receive(text, mode);
+  });
+  i.click();
+}
+const pasteBox = mode => form('Paste an update', [{ name: 't', label: 'Paste the text you were sent', type: 'textarea', required: true }], f => { setTimeout(() => receive(f.t, mode), 0); }, 'Import');
+
+/* ---------- forms ---------- */
+function itemForm(kind, id, preset, after) {
+  const i = preset || S.items.get(id) || {};
+  const task = kind === 'task';
+  form(`${id ? 'Edit' : 'New'} ${kind}`, [
+    { name: 'title', label: 'Name', value: i.title, required: true },
+    { name: 'details', label: task ? 'What does "done properly" look like?' : 'Details', type: 'textarea', value: i.details },
+    { name: 'points', label: task ? 'Points earned' : 'Points cost', type: 'number', value: i.points, required: true },
+    { name: 'repeat', label: 'How often', type: 'select', value: i.repeat || 'once', options: repeatOptions(kind) },
+    ...groupFields(items(kind), i.group)
+  ], f => { if (after) after(); emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat: f.repeat, group: pickGroup(f, items(kind)) }); });
+}
+function gradeForm(j, done, editTitle) {
+  const marks = [100, 90, 75, 50, 25, 0].map(n => [n, n + '%']);
+  const el = form(`Grade: ${j.title}`, [
+    ...(editTitle ? [{ name: 'title', label: 'Task name', value: j.title, required: true }] : []),
+    { name: 'base', label: 'Points for full marks', type: 'number', value: j.points, required: true },
+    { name: 'accuracy', label: 'Accuracy', type: 'select', value: 100, options: marks },
+    { name: 'completeness', label: 'Completeness', type: 'select', value: 100, options: marks },
+    { name: 'award', label: 'Points to award (you can override)', type: 'number', value: j.points, required: true },
+    { name: 'feedback', label: 'Feedback (optional)', type: 'textarea' }
+  ], f => done({ accuracy: +f.accuracy, completeness: +f.completeness, award: +f.award, feedback: f.feedback }, f.title && f.title.trim()), 'Award points');
+  el.addEventListener('input', e => { if (['base', 'accuracy', 'completeness'].includes(e.target.name)) el.elements.award.value = L.award(+el.elements.base.value, +el.elements.accuracy.value, +el.elements.completeness.value); });
+}
+const pinOk = async pin => (await pinHash(pin, db.pin.salt)) === db.pin.hash;
+const tidy = code => code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function newRecoveryCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => chars[n % 32]).join('');
+  const salt = uid();
+  db.recovery = { salt, hash: await pinHash(code, salt) };
+  save();
+  form('Your recovery code', [{ type: 'note', label: code.match(/.{4}/g).join('-') },
+    { type: 'note', label: 'Write this down and keep it away from the worker. It resets a forgotten PIN and is not shown again. Any older code no longer works.' }], () => {}, 'I have written it down');
+}
+async function setPin(pin) {
+  const salt = uid();
+  db.pin = { salt, hash: await pinHash(pin, salt) };
+  save();
+}
+const newPinFields = [{ name: 'a', label: 'New PIN (6 or more digits)', type: 'password', digits: true, required: true }, { name: 'b', label: 'Type it again', type: 'password', digits: true, required: true }];
+function checkNewPin(f) {
+  if (!/^\d{6,}$/.test(f.a)) { alert('Use at least 6 digits.'); return false; }
+  if (f.a !== f.b) { alert('The two PINs do not match.'); return false; }
+  return true;
+}
+const currentPin = () => (db.role === 'owner' ? db.pin : S.workerPin);
+async function pinHash(pin, salt) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pin));
+  return Array.from(new Uint8Array(h), b => b.toString(16).padStart(2, '0')).join('');
+}
+const termFields = j => [
+  { name: 'due', label: 'Deadline (optional)', type: 'datetime-local', value: j.due },
+  { name: 'mandatory', label: 'Mandatory? (cannot be declined or given up)', type: 'select', value: j.mandatory ? 'yes' : 'no', options: [['no', 'No'], ['yes', 'Yes, mandatory']] },
+  { name: 'penalty', label: 'Points deducted if not done by the deadline (0 for none)', type: 'number', value: j.penalty || 0 }
+];
+function penaltyOk(f) {
+  const n = Number(f.penalty || 0);
+  if (!Number.isInteger(n) || n < 0) { alert('The deduction must be a whole number, 0 or more.'); return false; }
+  if (n > 0 && (f.mandatory !== 'yes' || !f.due)) { alert('A deduction needs a mandatory task with a deadline.'); return false; }
+  return true;
+}
+function dueOk(due) {
+  if (!due || new Date(due) > new Date()) return true;
+  alert('That deadline has already passed.'); return false;
+}
+const when = s => new Date(s).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(new Date(s).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+const OPEN = ['offered', 'accepted', 'redo'];
+const overdue = j => !!j.due && OPEN.includes(j.status) && new Date(j.due) < new Date();
+const late = (due, sentAt) => !!due && !!sentAt && new Date(sentAt) > new Date(due);
+/* mandatory first, then the nearest deadline */
+const urgent = list => [...list].sort((a, b) => (b.mandatory - a.mandatory) || (a.due || '9').localeCompare(b.due || '9'));
+function dueLine(j, sentAt) {
+  if (!j.due) return '';
+  const flag = overdue(j) ? ' · OVERDUE' : (late(j.due, sentAt) ? ' · done late' : '');
+  const owner = db.role === 'owner';
+  // the worker hears nothing about a deduction until the owner has confirmed it
+  const fine = j.fined ? `<p class="late">${pts(j.fined)} deducted</p>`
+    : j.fined === 0 ? (owner ? '<p>Penalty waived</p>' : '')
+    : owner && j.penaltyDue ? `<p class="late">Penalty of ${pts(j.penalty)} awaiting your confirmation</p>`
+    : j.mandatory && j.penalty && OPEN.includes(j.status) && !overdue(j) ? `<p class="late">Miss this and lose ${pts(j.penalty)}</p>` : '';
+  return `<p class="${flag ? 'late' : 'due'}">Due ${esc(when(j.due))}${flag}</p>` + fine;
+}
+const tag = '<span class="tag">MANDATORY</span>';
+const timesField = { name: 'times', label: 'Number of times (1 to 20)', type: 'number', value: 1, required: true };
+function times(f) {
+  const n = Number(f.times);
+  if (Number.isInteger(n) && n >= 1 && n <= 20) return n;
+  alert('Enter a whole number from 1 to 20.'); return 0;
+}
+/* Owner: set a missed task again. The worker sees it as a new item. */
+function resend(id) {
+  const j = S.jobs.get(id), item = S.items.get(j.taskId);
+  form(`Send again: ${j.title}`, [
+    { type: 'note', label: 'It appears to the worker as a new mandatory task. Cancel if you do not want to send it again.' },
+    { name: 'due', label: 'New deadline', type: 'datetime-local', required: true },
+    { name: 'penalty', label: 'Points deducted if missed (0 for none)', type: 'number', value: j.penalty || 0 },
+    { name: 'note', label: 'Note (optional)', type: 'textarea' }
+  ], f => {
+    if (!dueOk(f.due) || !penaltyOk({ ...f, mandatory: 'yes' })) return false;
+    emit('job.offer', { jobId: uid(), replaces: id, taskId: j.taskId, title: j.title, points: j.points, period: item ? L.periodKey(item.repeat, new Date()) : j.period, note: f.note, due: f.due, mandatory: true, penalty: +f.penalty || 0 });
+  }, 'Send again');
+}
+const acts = {
+  newBonus: () => bonusForm(), editBonus: id => bonusForm(id),
+  delBonus: id => { const x = S.bonuses.get(id); if (confirm(`Delete "${x.title}" from the list? Points already given are kept.`)) emit('bonus.save', { ...x, deleted: true }); },
+  giveBonus: id => {
+    const x = S.bonuses.get(id);
+    form(`Give: ${x.title}`, [
+      { type: 'note', label: `${pts(x.points)} will be added for ${S.workerName}. Balance now: ${S.balance}.` },
+      { name: 'note', label: 'Message (optional, the worker will see it)' }
+    ], f => emit('adjust', { amount: x.points, reason: `Bonus: ${x.title}${f.note.trim() ? ` (${f.note.trim()})` : ''}` }), `Add ${pts(x.points)}`);
+  },
+  penaltyMode: () => { if (!L.locked(S, new Date())) penaltyModeForm(); else if (confirm('Turn penalty mode off now?')) emit('penalty.mode', { until: '' }); },
+  penaltyUntil: () => penaltyModeForm(),
+  newFine: () => fineForm(), editFine: id => fineForm(id),
+  delFine: id => { const x = S.fines.get(id); if (confirm(`Delete "${x.title}" from the list? Past deductions are kept.`)) emit('fine.save', { ...x, deleted: true }); },
+  applyFine: id => applyPenalty(S.fines.get(id)),
+  breach: id => { const r = S.rules.get(id); applyPenalty(ruleFine(r), r); },
+  penalty: id => {
+    const j = S.jobs.get(id);
+    form(`Deduct and close: ${j.title}`, [
+      { type: 'note', label: 'Import the worker\'s latest file first, in case it was done in time. This closes the task. The worker sees it after your next update.' },
+      { name: 'amount', label: 'Points to deduct', type: 'number', value: j.penalty, required: true }
+    ], f => {
+      const n = Number(f.amount);
+      if (!Number.isInteger(n) || n < 1) { alert('Enter a whole number of 1 or more, or use Waive.'); return false; }
+      emit('job.penalty', { jobId: id, amount: n, close: true });
+      setTimeout(() => resend(id), 0);
+    }, 'Deduct points');
+  },
+  waive: id => { if (confirm('Waive the penalty and close this task? No points will be deducted.')) { emit('job.penalty', { jobId: id, amount: 0, close: true }); resend(id); } },
+  closeFailed: id => { if (confirm('Close this task as failed?')) { emit('job.penalty', { jobId: id, amount: 0, close: true }); resend(id); } },
+  newTheme: () => themeForm(), editTheme: id => themeForm(id),
+  delTheme: id => { const t = S.themes.get(id); if (confirm(`Delete the theme "${t.title}" and its ${rulesIn(id).length} item(s)?`)) emit('theme.save', { ...t, deleted: true }); },
+  newRule: id => ruleForm(id), editRule: id => ruleForm(null, id),
+  delRule: id => { const r = S.rules.get(id); if (confirm(`Delete "${r.title}"?`)) emit('rule.save', { ...r, deleted: true }); },
+  tab: id => { tab = id; render(); window.scrollTo(0, 0); },
+  newTask: () => itemForm('task'), newReward: () => itemForm('reward'),
+  edit: id => itemForm(S.items.get(id).kind, id),
+  archive: id => { const i = S.items.get(id); if (confirm(`Remove "${i.title}" from the list? Past history is kept.`)) emit('item.save', { ...i, archived: true }); },
+  offer: id => {
+    const i = S.items.get(id), o = S.offers.get(id) || {};
+    form(`Special offer: ${i.title}`, [
+      { type: 'note', label: `Normally ${pts(i.points)}. The offer ends by itself after the last day.` },
+      { name: 'points', label: i.kind === 'task' ? 'Points earned during offer' : 'Points cost during offer', type: 'number', value: o.points, required: true },
+      { name: 'from', label: 'First day', type: 'date', value: o.from || today(), required: true },
+      { name: 'to', label: 'Last day', type: 'date', value: o.to || today(), required: true }
+    ], f => { if (f.to < f.from) { alert('The last day is before the first day.'); return false; } emit('offer.set', { itemId: id, ...f }); });
+  },
+  endOffer: id => emit('offer.clear', { itemId: id }),
+  hold: id => form(`Make unavailable: ${S.items.get(id).title}`, [
+    { type: 'note', label: 'The worker cannot ask to buy it until then. It comes back by itself. Send an update so they see the change.' },
+    { name: 'until', label: 'Available again from', type: 'datetime-local', required: true }
+  ], f => {
+    if (!(new Date(f.until) > new Date())) { alert('Choose a date and time in the future.'); return false; }
+    emit('reward.hold', { itemId: id, until: new Date(f.until).toISOString() });
+  }),
+  release: id => emit('reward.release', { itemId: id }),
+  /* A task for this once only: it goes straight to the worker and is not added to the task list. */
+  quickTask: () => form(`One-off task for ${S.workerName}`, [
+    { type: 'note', label: 'This is not saved to your task list.' },
+    { name: 'title', label: 'Task', required: true },
+    { name: 'note', label: 'Details', type: 'textarea' },
+    { name: 'points', label: 'Points earned', type: 'number', required: true },
+    ...termFields({})
+  ], f => {
+    if (!f.title.trim()) return false;
+    if (!dueOk(f.due) || !penaltyOk(f)) return false;
+    emit('job.offer', { jobId: uid(), title: f.title.trim(), points: +f.points, period: 'once', note: f.note.trim(), due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
+  }, 'Send to worker'),
+  assign: id => {
+    const i = S.items.get(id);
+    form(`Assign to ${S.workerName}: ${i.title}`, [...termFields({}), { name: 'note', label: 'Message (optional)', type: 'textarea' }], f => {
+      if (!dueOk(f.due) || !penaltyOk(f)) return false;
+      emit('job.offer', { jobId: uid(), taskId: id, points: L.price(S, i, today()).points, period: L.periodKey(i.repeat, new Date()), note: f.note, due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
+    }, 'Assign');
+  },
+  terms: id => {
+    const j = S.jobs.get(id);
+    form(`Deadline: ${j.title}`, termFields(j), f => {
+      if ((f.due !== j.due || +f.penalty > j.penalty) && !dueOk(f.due)) return false;
+      if (!penaltyOk(f)) return false;
+      emit('job.terms', { jobId: id, due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
+    });
+  },
+  accept: id => ask('job.accept', { jobId: id }),
+  take: id => { const i = S.items.get(id); ask('job.accept', { jobId: uid(), taskId: id, points: L.price(S, i, today()).points, period: L.periodKey(i.repeat, new Date()) }); },
+  decline: id => ask('job.decline', { jobId: id }),
+  drop: id => { if (confirm('Give up this task?')) ask('job.drop', { jobId: id }); },
+  withdraw: id => { if (confirm('Withdraw this task?')) emit('job.withdraw', { jobId: id }); },
+  extend: id => form(`Request extension: ${S.jobs.get(id).title}`, [
+    { name: 'due', label: 'New deadline you are asking for', type: 'datetime-local', required: true },
+    { name: 'note', label: 'Why? (optional)', type: 'textarea' }
+  ], f => {
+    if (!dueOk(f.due)) return false;
+    ask('job.extend', { jobId: id, due: f.due, note: f.note });
+  }, 'Ask'),
+  fail: id => { if (confirm('Mark this task as failed? The owner has to approve it.')) ask('job.fail', { jobId: id }); },
+  resend: id => resend(id),
+  submit: id => {
+    const item = S.items.get(S.jobs.get(id).taskId), many = !!item && item.repeat === 'adhoc';
+    form('Mark as done', [...(many ? [timesField] : []), { name: 'note', label: 'Note for the owner (optional)', type: 'textarea' }], f => {
+      const n = many ? times(f) : 1;
+      if (!n) return false;
+      if (L.expired(S.jobs.get(id), new Date())) { alert('The deadline has passed. Ask for an extension first.'); setTimeout(render, 0); return; }
+      ask('job.submit', { jobId: id, note: f.note, ...(n > 1 ? { n: 1, of: n } : {}) });
+      for (let i = 2; i <= n; i++) ask('job.log', { jobId: uid(), taskId: item.id, title: item.title, points: L.price(S, item, today()).points, period: 'once', note: f.note, n: i, of: n });
+    }, 'Submit');
+  },
+  log: () => {
+    const free = items('task').filter(i => L.taskFree(S, i, new Date()));
+    form('Log something you did', [
+      { name: 'taskId', label: 'Task', type: 'select', options: [['', 'Something else'], ...free.map(i => [i.id, `${i.title} (${pts(L.price(S, i, today()).points)})`])] },
+      { name: 'title', label: 'If something else, what was it?' },
+      timesField,
+      { name: 'note', label: 'Note (optional)', type: 'textarea' }
+    ], f => {
+      const i = S.items.get(f.taskId);
+      if (!i && !f.title.trim()) { alert('Say what you did.'); return false; }
+      const n = times(f);
+      if (!n) return false;
+      if (n > 1 && i && i.repeat !== 'adhoc') { alert('Only ad hoc tasks and "Something else" can be done more than once.'); return false; }
+      for (let k = 1; k <= n; k++) ask('job.log', { jobId: uid(), taskId: i ? i.id : null, title: f.title.trim(), points: i ? L.price(S, i, today()).points : 0, period: i ? L.periodKey(i.repeat, new Date()) : '', note: f.note, ...(n > 1 ? { n: k, of: n } : {}) });
+    }, 'Submit');
+  },
+  grade: id => gradeForm(S.jobs.get(id), f => emit('job.grade', { jobId: id, ...f })),
+  redo: id => form('Send back to redo', [{ name: 'feedback', label: 'What needs fixing?', type: 'textarea', required: true }], f => emit('job.redo', { jobId: id, feedback: f.feedback }), 'Send back'),
+  reject: id => form('Reject', [{ name: 'feedback', label: 'Reason', type: 'textarea', required: true }], f => emit('job.reject', { jobId: id, feedback: f.feedback }), 'Reject'),
+
+  /* ----- owner decisions on worker requests ----- */
+  reqApprove: id => {
+    const r = queued(id);
+    if (r.type === 'buy.agree' && S.buys.get(r.d.buyId).cost > S.balance) return alert('Not enough points.');
+    if (r.type === 'buy.request') {
+      if (r.d.cost > S.balance) return alert(`Not enough points: balance ${S.balance}, cost ${r.d.cost}.`);
+      decide(r, true); return emit('buy.approve', { buyId: r.d.buyId });
+    }
+    if (r.type === 'job.extend' && !(new Date(r.d.due) > new Date())) return alert('The date asked for has already passed. Use Change date.');
+    decide(r, true);
+  },
+  reqExtend: id => { const r = queued(id); form('Amend and approve', [{ name: 'due', label: 'New deadline', type: 'datetime-local', value: r.d.due, required: true }], f => { if (!dueOk(f.due)) return false; decide(r, true, { d: { due: f.due } }); }, 'Approve'); },
+  reqReject: id => { const r = queued(id); form('Turn down request', [{ name: 'reason', label: 'Reason (optional)', type: 'textarea' }], f => decide(r, false, { reason: f.reason }), 'Turn down'); },
+  reqPoints: id => { const r = queued(id); form('Amend and approve', [{ name: 'points', label: 'Points for this task', type: 'number', value: r.d.points, required: true }], f => decide(r, true, { d: { points: +f.points } }), 'Approve'); },
+  reqPrice: id => {
+    const r = queued(id);
+    form('Amend request', [
+      { name: 'title', label: 'Reward', value: r.d.title, required: true },
+      { name: 'cost', label: 'Price in points (a new price goes to the worker to accept)', type: 'number', value: r.d.cost, required: true },
+      { name: 'reason', label: 'Message (optional)', type: 'textarea' }
+    ], f => {
+      const changed = +f.cost !== +r.d.cost;
+      if (!changed && +f.cost > S.balance) { alert('Not enough points.'); return false; }
+      decide(r, true, { d: { title: f.title.trim() } });
+      emit(changed ? 'buy.counter' : 'buy.approve', { buyId: r.d.buyId, cost: +f.cost, reason: f.reason });
+    }, 'Confirm');
+  },
+  reqGrade: id => {
+    const r = queued(id), log = r.type === 'job.log';
+    const j = log ? { title: r.d.taskId ? S.items.get(r.d.taskId).title : r.d.title, points: r.d.points, fixedTitle: !!r.d.taskId } : S.jobs.get(r.d.jobId);
+    gradeForm(j, (f, title) => { decide(r, true, log && title ? { d: { title } } : {}); emit('job.grade', { jobId: r.d.jobId, ...f }); }, log && !j.fixedTitle);
+  },
+  reqRedo: id => { const r = queued(id); form('Send back to redo', [{ name: 'feedback', label: 'What needs fixing?', type: 'textarea', required: true }], f => { decide(r, true); emit('job.redo', { jobId: r.d.jobId, feedback: f.feedback }); }, 'Send back'); },
+  reqItem: id => { const r = queued(id); itemForm(r.d.kind === 'reward' ? 'reward' : 'task', null, r.d, () => decide(r, true)); },
+  suggest: () => {
+    const el = form('Suggest something for the list', [
+      { name: 'kind', label: 'Type', type: 'select', options: [['task', 'Task'], ['reward', 'Reward']] },
+      { name: 'title', label: 'Name', required: true },
+      { name: 'details', label: 'Details', type: 'textarea' },
+      { name: 'points', label: 'Suggested points', type: 'number', required: true },
+      { name: 'repeat', label: 'How often', type: 'select', value: 'once', options: repeatOptions('task') }
+    ], f => ask('item.suggest', { kind: f.kind, title: f.title.trim(), details: f.details.trim(), points: +f.points, repeat: f.repeat }), 'Suggest');
+    // tasks and rewards repeat in different ways
+    el.elements.namedItem('kind').addEventListener('change', e => { el.elements.namedItem('repeat').innerHTML = repeatOptions(e.target.value).map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); });
+  },
+  lock: () => { unlocked = false; render(); },
+  reconcile: () => form('Reconcile with owner', [
+    { type: 'note', label: "This replaces your points, history, tasks and rewards with the owner's copy. Choose their latest file, task-track-owner.txt." },
+    { name: 'w', label: 'Requests not yet decided', type: 'select', options: [['keep', 'Keep those that still apply'], ['drop', 'Remove them all']] }
+  ], f => { pickFile('reconcile-' + f.w); }, 'Choose file'),
+  changePin: () => form('Change owner PIN', [{ name: 'old', label: 'Current PIN', type: 'password', digits: true, required: true }, ...newPinFields], f => {
+    if (!checkNewPin(f)) return false;
+    pinOk(f.old).then(async ok => {
+      if (!ok) return alert('Wrong current PIN. It has not changed.');
+      await setPin(f.a); alert('PIN changed.');
+    });
+  }, 'Change PIN'),
+  changePass: () => choosePassphrase('key', true),
+  changeOwnerPass: () => choosePassphrase('owner', true),
+  joinOwner: () => pickFile('owner'), joinOwnerPaste: () => pasteBox('owner'),
+  recoveryCode: () => form('New recovery code', [{ name: 'pin', label: 'Your owner PIN', type: 'password', digits: true, required: true }], f => {
+    pinOk(f.pin).then(ok => { if (!ok) return alert('Wrong PIN.'); setTimeout(newRecoveryCode, 0); });
+  }, 'Show new code'),
+  forgotPin: () => {
+    if (!db.recovery) return alert('No recovery code was set up on this phone. Without the PIN, the only way is to change it on another of your devices, save the owner file and load it here.');
+    form('Reset owner PIN', [{ name: 'code', label: 'Recovery code', required: true }, ...newPinFields], f => {
+      if (!checkNewPin(f)) return false;
+      pinHash(tidy(f.code), db.recovery.salt).then(async h => {
+        if (h !== db.recovery.hash) return alert('That recovery code is not right.');
+        await setPin(f.a); unlocked = true; render();
+        alert('PIN reset. That code is now used up, so here is a new one.');
+        newRecoveryCode();
+      });
+    }, 'Reset PIN');
+  },
+  unlock: () => form('Enter your PIN', [{ name: 'pin', label: 'PIN', type: 'password', digits: true, required: true }], f => {
+    const want = currentPin();
+    pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return alert('Wrong PIN.'); unlocked = true; render(); });
+  }, 'Unlock'),
+  names: () => form('Names', [
+    { name: 'ownerName', label: 'Owner name (shown to the worker)', value: S.ownerName, required: true },
+    { name: 'workerName', label: 'Worker name', value: S.workerName, required: true }
+  ], f => {
+    if (!f.ownerName.trim() || !f.workerName.trim()) return false;
+    emit('setup', { ownerName: f.ownerName.trim(), workerName: f.workerName.trim() });
+  }),
+  workerPin: () => form(`${S.workerName}'s PIN`, [
+    { type: 'note', label: S.workerPin ? 'A PIN is set. Set a new one here if it is forgotten.' : 'No PIN is set.' },
+    { name: 'own', label: 'Your owner PIN', type: 'password', digits: true, required: true },
+    { name: 'what', label: 'Action', type: 'select', options: [['set', 'Set a new PIN'], ['remove', 'Remove the PIN']] },
+    { name: 'a', label: "Worker's new PIN (6 or more digits)", type: 'password', digits: true },
+    { name: 'b', label: 'Type it again', type: 'password', digits: true }
+  ], f => {
+    if (f.what === 'set' && !checkNewPin(f)) return false;
+    (async () => {
+      if (!(await pinOk(f.own))) return alert('Wrong owner PIN. Nothing has changed.');
+      const salt = uid();
+      emit('workerpin.set', f.what === 'set' ? { salt, hash: await pinHash(f.a, salt) } : {});
+      alert(`Saved. Send an update so it takes effect on ${S.workerName}'s phone.`);
+    })();
+  }),
+
+  buy: id => {
+    if (!rewardsOpen()) return;
+    if (L.held(S, id, new Date())) { alert('That reward is unavailable for now.'); return render(); }
+    const i = S.items.get(id), cost = L.price(S, i, today()).points;
+    if (confirm(`Ask to buy "${i.title}" for ${pts(cost)}?`)) ask('buy.request', { buyId: uid(), rewardId: id, title: i.title, cost });
+  },
+  wish: () => rewardsOpen() && form('Request something else', [
+    { name: 'title', label: 'What would you like?', required: true },
+    { name: 'cost', label: `Points you offer (${pts(S.balance - S.reserved)} free)`, type: 'number', required: true }
+  ], f => {
+    if (+f.cost > S.balance - S.reserved) { alert('You do not have that many free points.'); return false; }
+    ask('buy.request', { buyId: uid(), title: f.title.trim(), cost: +f.cost });
+  }, 'Request'),
+  cancelBuy: id => ask('buy.cancel', { buyId: id }),
+  approve: id => {
+    const b = S.buys.get(id);
+    if (b.cost > S.balance) return alert(`Not enough points: balance ${S.balance}, cost ${b.cost}.`);
+    emit('buy.approve', { buyId: id });
+  },
+  declineBuy: id => form('Decline request', [{ name: 'reason', label: 'Reason (optional)', type: 'textarea' }], f => emit('buy.decline', { buyId: id, reason: f.reason }), 'Decline'),
+  counter: id => form('Suggest a different price', [
+    { name: 'cost', label: 'Your price in points', type: 'number', value: S.buys.get(id).cost, required: true },
+    { name: 'reason', label: 'Message (optional)', type: 'textarea' }
+  ], f => emit('buy.counter', { buyId: id, cost: +f.cost, reason: f.reason }), 'Suggest'),
+  agree: id => {
+    if (!rewardsOpen()) return;
+    const b = S.buys.get(id);
+    if (b.cost > S.balance - S.reserved) return alert('You do not have enough free points yet.');
+    ask('buy.agree', { buyId: id });
+  },
+  reload: () => reloadApp(),
+  seenNews: () => { db.news = []; save(); render(); },
+  adjust: () => form('Add or deduct points', [
+    { name: 'dir', label: 'Action', type: 'select', options: [[1, 'Add points'], [-1, 'Deduct points']] },
+    { name: 'amount', label: 'How many', type: 'number', required: true },
+    { name: 'reason', label: 'Reason', required: true }
+  ], f => {
+    if (!(+f.amount > 0) || !f.reason.trim()) { alert('Enter a number above zero and a reason.'); return false; }
+    emit('adjust', { amount: +f.dir * +f.amount, reason: f.reason.trim() });
+  }),
+  sendUpdate: sendFile, copy: copyText,
+  importFile: () => pickFile(), paste: () => pasteBox(),
+  reset: () => { if (confirm('Erase everything on this phone? Save the owner file first if you are the owner.') && confirm('Are you sure? This cannot be undone.')) { localStorage.removeItem(KEY); Crypt.forget().catch(() => {}); secret = null; db = null; tab = null; unlocked = false; render(); } },
+  startOwner: () => form('Set up as owner', [
+    { name: 'ownerName', label: 'Your name', required: true },
+    { name: 'workerName', label: "Worker's name", required: true },
+    { name: 'pin', label: 'Owner PIN (6 or more digits, keep it secret)', type: 'password', digits: true, required: true }
+  ], f => {
+    if (!/^\d{6,}$/.test(f.pin)) { alert('Use at least 6 digits.'); return false; }
+    const salt = uid();
+    pinHash(f.pin, salt).then(hash => {
+      db = { role: 'owner', pairId: uid(), events: [], queue: [], sent: [], pin: { salt, hash } }; unlocked = true;
+      emit('setup', { ownerName: f.ownerName, workerName: f.workerName });
+      setTimeout(newRecoveryCode, 0);
+    });
+  }, 'Start'),
+  joinFile: () => pickFile('join'), joinPaste: () => pasteBox('join')
+};
+
+/* ---------- screens ---------- */
+function itemCard(i) {
+  const pr = L.price(S, i, today()), o = pr.offer || pr.upcoming, owner = db.role === 'owner', task = i.kind === 'task';
+  const repeat = howOften[i.repeat];
+  const offer = pr.offer ? `<p class="offer">Special offer until ${nice(o.to)} (normally ${pts(i.points)})</p>` : (o && owner ? `<p class="offer">Offer of ${pts(o.points)} from ${nice(o.from)} to ${nice(o.to)}</p>` : '');
+  const free = task ? L.taskFree(S, i, new Date()) : L.rewardFree(S, i);
+  const hold = task ? null : L.held(S, i.id, new Date());
+  const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
+  let actions;
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  else if (hold) actions = '';
+  else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
+  else if (task) actions = btn('Accept task', 'take', i.id);
+  else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` : btn('Ask to buy', 'buy', i.id); }
+  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>`, actions);
+}
+function jobCard(j) {
+  const owner = db.role === 'owner';
+  const label = { offered: 'Requested', accepted: 'In progress', redo: 'Redo', submitted: 'Awaiting grade', done: 'Graded', rejected: 'Rejected', declined: 'Declined', dropped: 'Given up', withdrawn: 'Withdrawn', failed: 'Failed' }[j.status];
+  let a = '';
+  if (owner && j.status === 'submitted') a = btn('Grade', 'grade', j.id) + btn('Redo', 'redo', j.id, 'quiet') + btn('Reject', 'reject', j.id, 'quiet');
+  else if (owner && OPEN.includes(j.status)) a = btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
+  else if (!owner && j.status === 'offered') a = btn('Accept', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
+  else if (!owner && L.expired(j, new Date())) a = j.extension ? `<span class="empty">Extension to ${esc(when(j.extension))} requested</span>` : btn('Request extension', 'extend', j.id) + btn('Mark as failed', 'fail', j.id, 'quiet');
+  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
+  if (owner && j.status === 'failed' && !j.penaltyDue && !j.resent) a = btn('Send again', 'resend', j.id, 'quiet');
+  const value = j.status === 'done' ? `+${pts(j.award)}` : (j.points ? pts(j.points) : 'To be valued');
+  return card(j.title, value, (j.mandatory ? tag : '') + `<small>${label}${j.waiting ? ' (waiting for owner)' : ''} · ${nice(j.at)}</small>` + dueLine(j, j.sentAt) + p(j.note) + (j.feedback ? p('Feedback: ' + j.feedback) : ''), a, j.mandatory && !['done', 'rejected', 'withdrawn', 'failed'].includes(j.status) ? 'mandatory' : '');
+}
+function buyCard(b) {
+  const owner = db.role === 'owner';
+  const label = { pending: 'Awaiting approval', countered: 'New price suggested', approved: 'Approved', delivered: 'Approved', declined: 'Declined', cancelled: 'Cancelled' }[b.status];
+  let a = '';
+  if (owner && b.status === 'pending') a = btn('Approve', 'approve', b.id) + btn('Change price', 'counter', b.id, 'quiet') + btn('Decline', 'declineBuy', b.id, 'quiet');
+  else if (!owner && b.status === 'countered' && !b.agreeing) a = (L.locked(S, new Date()) ? '' : btn('Accept price', 'agree', b.id)) + btn('Cancel', 'cancelBuy', b.id, 'quiet');
+  else if (!owner && b.status === 'pending') a = btn('Cancel', 'cancelBuy', b.id, 'quiet');
+  return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for owner)' : ''} · ${nice(b.at)}</small>` + p(b.reason), a);
+}
+const history = () => S.ledger.slice().reverse().map(l => card(l.reason, (l.amount > 0 ? '+' : '') + l.amount, `<small>${nice(l.at)} · balance ${l.balance}</small>`));
+
+function describe(r) {
+  const count = r.d.of > 1 ? ` (${+r.d.n} of ${+r.d.of})` : '';
+  const d = r.d, job = S.jobs.get(d.jobId), buy = S.buys.get(d.buyId), item = S.items.get(d.taskId);
+  const task = (item && item.title) || (job && job.title) || d.title || queuedTitle(d.jobId) || 'a task';
+  const reward = (buy && buy.title) || d.title || 'a reward';
+  return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.log': `Done: ${task}`,
+    'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}` }[r.type] + count;
+}
+function queuedTitle(jobId) {
+  const r = jobId && (db.queue || waiting()).find(q => q.d.jobId === jobId && q.d.taskId);
+  const i = r && S.items.get(r.d.taskId);
+  return i && i.title;
+}
+function requestCard(r, n) {
+  const d = r.d, ok = L.can(S, r), job0 = S.jobs.get(d.jobId);
+  const earlier = !ok && db.queue.slice(0, n).some(q => (d.jobId && q.d.jobId === d.jobId) || (d.buyId && q.d.buyId === d.buyId) || (d.taskId && q.d.taskId === d.taskId));
+  const item = S.items.get(d.taskId || d.rewardId), now = item ? L.price(S, item, L.day(new Date(r.at))).points : null;
+  let value = '', body = `<small>Asked ${nice(r.at)}</small>` + p(d.note), a;
+  if (r.type === 'buy.request') value = pts(+d.cost || 0);
+  else if (r.type === 'job.log' || r.type === 'item.suggest' || (r.type === 'job.accept' && d.taskId)) value = pts(+d.points || 0);
+  if (value && now !== null && now !== +(d.cost ?? d.points)) body += `<p class="offer">Your list says ${pts(now)}. Check before approving.</p>`;
+  if (r.type === 'item.suggest') body += p(d.details) + p('How often: ' + (howOften[d.repeat] || 'One-off'));
+  if (r.type === 'job.extend') body += p('Wants until ' + when(d.due));
+  if (earlier) a = '<span class="empty">Decide the earlier request first</span>';
+  else if (!ok && r.type === 'job.submit' && L.expired(job0, r.at)) { body += p('Marked done after the deadline.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
+  else if (!ok && /^buy\.(request|agree)$/.test(r.type) && L.locked(S, r.at)) { body += p('Asked during penalty mode.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
+  else if (!ok) { const h = r.type === 'buy.request' && L.held(S, d.rewardId, r.at); body += p(h ? `Asked while this reward was unavailable (until ${when(h.until)}).` : 'This no longer matches your list.'); a = btn('Dismiss', 'reqReject', r.id, 'quiet'); }
+  else if (r.type === 'job.submit') a = btn('Grade', 'reqGrade', r.id) + btn('Redo', 'reqRedo', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
+  else if (r.type === 'job.log') a = btn('Amend and grade', 'reqGrade', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
+  else if (r.type === 'job.extend') a = btn('Approve', 'reqApprove', r.id) + btn('Change date', 'reqExtend', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
+  else if (r.type === 'item.suggest') a = btn('Amend and add', 'reqItem', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
+  else a = btn('Approve', 'reqApprove', r.id) + (r.type === 'buy.request' ? btn('Amend', 'reqPrice', r.id, 'quiet') : '') + (r.type === 'job.accept' && d.taskId ? btn('Amend', 'reqPoints', r.id, 'quiet') : '') + btn('Turn down', 'reqReject', r.id, 'quiet');
+  const job = S.jobs.get(d.jobId);
+  if (job && job.mandatory) body = tag + body;
+  if (job && r.type === 'job.submit') body += dueLine(job, r.at) + (job.due ? p('Marked done ' + when(r.at)) : '');
+  return card(describe(r), value, body, a, job && job.mandatory ? 'mandatory' : '');
+}
+const refused = () => S.refused.slice(-8).reverse().map(x => card(x.what, '', `<small>Turned down · ${nice(x.at)}</small>` + p(x.reason)));
+const suggestions = () => waiting().filter(r => r.type === 'item.suggest').map(r => card(describe(r), pts(+r.d.points || 0), `<small>${howOften[r.d.repeat] || 'One-off'} · waiting for owner</small>`));
+/* ---------- Worker Rulebook ---------- */
+const queries = {}; // search text, per tab
+const searchBox = what => `<input type="search" id="find" placeholder="Search ${what}" aria-label="Search ${what}" value="${esc(queries[tab])}" autocomplete="off" autocorrect="off">`;
+const groupsOf = list => [...new Set(list.map(x => x.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'en-GB'));
+/* A searchable list under group headings; anything without a group comes last. */
+function grouped(title, things, cardOf, empty, what) {
+  if (!things.length) return section(title, [], empty);
+  const names = groupsOf(things), rest = things.filter(x => !x.group);
+  const block = (name, list) => `<section class="grp">${name ? `<h4>${esc(name)}</h4>` : ''}${list.map(x => `<div class="hit" data-text="${esc([x.title, x.details, x.group || (names.length ? 'other' : '')].join(' ').toLowerCase())}">${cardOf(x)}</div>`).join('')}</section>`;
+  return `<h2>${title}</h2>${searchBox(what)}${names.map(n => block(n, things.filter(x => x.group === n))).join('')}${rest.length ? block(names.length ? 'Other' : '', rest) : ''}<p class="empty" id="nomatch" hidden>Nothing matches your search.</p>`;
+}
+const groupFields = (list, current) => [
+  { name: 'group', label: 'Group', type: 'select', value: current || '', options: [['', 'No group'], ...groupsOf(list).map(g => [g, g])] },
+  { name: 'newGroup', label: 'Or start a new group (optional)' }
+];
+/* Reuse an existing group if only the capitals differ. */
+const pickGroup = (f, list) => { const n = (f.newGroup || '').trim(); return n ? (groupsOf(list).find(g => g.toLowerCase() === n.toLowerCase()) || n) : f.group; };
+const howOften = { once: 'One-off', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', adhoc: 'Ad hoc', repeat: 'Buy again any time' };
+const repeatOptions = kind => (kind === 'task' ? [['once', 'One-off'], ['daily', 'Once a day'], ['weekly', 'Once a week'], ['monthly', 'Once a month'], ['adhoc', 'Ad hoc (any number of times)']] : [['once', 'One-off'], ['repeat', 'Can be bought again']]);
+/* Missed deadlines the owner still has to deal with. */
+const penaltiesDue = () => [...S.jobs.values()].filter(j => j.penaltyDue || (L.expired(j, new Date()) && !db.queue.some(q => q.type === 'job.submit' && q.d.jobId === j.id && new Date(q.at) <= new Date(j.due))));
+function penaltyCard(j) {
+  const asked = db.queue.some(q => q.d.jobId === j.id && ['job.submit', 'job.extend', 'job.fail'].includes(q.type));
+  const open = OPEN.includes(j.status), fine = j.penalty > 0 && j.fined === undefined;
+  const info = asked ? '<p>The worker has sent a request about this. Answer it below first.</p>'
+    : fine ? '<p>Not yet deducted. The worker cannot see this.</p>' : '<p>Not completed in time.</p>';
+  const a = asked ? '' : (fine ? btn('Deduct and close', 'penalty', j.id) + btn('Waive and close', 'waive', j.id, 'quiet') : btn('Close as failed', 'closeFailed', j.id))
+    + (open ? btn('Give more time', 'terms', j.id, 'quiet') : '');
+  return card(j.title, fine ? `−${pts(j.penalty)}` : '', tag + dueLine(j, j.sentAt) + info, a, 'mandatory');
+}
+const themes = () => [...S.themes.values()].filter(t => !t.deleted);
+const rulesIn = id => [...S.rules.values()].filter(r => r.themeId === id && !r.deleted);
+function rulebook() {
+  const owner = db.role === 'owner';
+  const body = themes().map(t => `<section class="theme" data-theme-title="${esc(t.title.toLowerCase())}"><h2>${esc(t.title)}</h2>
+    ${owner ? `<div class="actions">${btn('Add item', 'newRule', t.id)}${btn('Rename', 'editTheme', t.id, 'quiet')}${btn('Delete theme', 'delTheme', t.id, 'quiet')}</div>` : ''}
+    ${rulesIn(t.id).map(r => `<article class="rule" data-text="${esc((r.title + ' ' + r.text).toLowerCase())}"><h3>${esc(r.title)}</h3><p class="pre">${esc(r.text)}</p>${owner ? ruleActions(r) : (r.warn ? `<p class="late">Break this and lose ${pts(r.warn)}</p>` : '')}</article>`).join('') || '<p class="empty none">No items yet.</p>'}</section>`).join('');
+  return `<h2 class="title">Worker Rulebook</h2>
+    ${searchBox('rules')}
+    ${owner ? `<div class="stack">${btn('New theme', 'newTheme')}</div>` : ''}
+    ${body || `<p class="empty">${owner ? 'Add a theme, such as Cleaning or Safety, then add rules under it.' : 'No rules yet. They arrive with the next update from the owner.'}</p>`}
+    <p class="empty" id="nomatch" hidden>Nothing matches your search.</p>`;
+}
+/* Filter in place so the keyboard stays up. Every word typed must appear. */
+function filterRules() {
+  const words = (queries[tab] || '').toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  document.querySelectorAll('.grp').forEach(sec => {
+    sec.querySelectorAll('.hit').forEach(a => { a.hidden = !words.every(w => a.dataset.text.includes(w)); });
+    sec.hidden = !sec.querySelector('.hit:not([hidden])');
+    if (!sec.hidden) shown++;
+  });
+  document.querySelectorAll('.theme').forEach(sec => {
+    let any = false;
+    sec.querySelectorAll('.rule').forEach(a => {
+      const hay = sec.dataset.themeTitle + ' ' + a.dataset.text;
+      a.hidden = !words.every(w => hay.includes(w));
+      if (!a.hidden) any = true;
+    });
+    sec.hidden = words.length > 0 && !any && !words.every(w => sec.dataset.themeTitle.includes(w));
+    if (!sec.hidden) shown++;
+  });
+  const none = $('#nomatch');
+  if (none) none.hidden = !words.length || shown > 0;
+}
+function themeForm(id) {
+  const t = S.themes.get(id) || {};
+  form(id ? 'Rename theme' : 'New theme', [{ name: 'title', label: 'Theme name', value: t.title, required: true }], f => {
+    if (!f.title.trim()) return false;
+    emit('theme.save', { id: id || uid(), title: f.title.trim() });
+  });
+}
+function ruleForm(themeId, id) {
+  const r = S.rules.get(id) || { themeId };
+  form(id ? 'Edit item' : 'New item', [
+    { name: 'themeId', label: 'Theme', type: 'select', value: r.themeId, options: themes().map(t => [t.id, t.title]) },
+    { name: 'title', label: 'Title', value: r.title, required: true },
+    { name: 'text', label: 'Rules and requirements (up to 5,000 characters)', type: 'textarea', value: r.text, required: true },
+    { name: 'fineId', label: 'Penalty if broken (optional, only you see this)', type: 'select', value: ruleFine(r) ? r.fineId : '', options: [['', 'None'], ...fines().map(f => [f.id, `${f.title} (\u2212${pts(f.points)})`])] },
+    ...(fines().length ? [] : [{ type: 'note', label: 'To choose one, first add it on the Penalties tab.' }])
+  ], f => {
+    if (!f.title.trim() || !f.text.trim()) return false;
+    if (f.text.length > 5000) { alert('That is over 5,000 characters. Split it into two items.'); return false; }
+    emit('rule.save', { id: id || uid(), themeId: f.themeId, title: f.title.trim(), text: f.text.trim(), fineId: f.fineId, warn: ruleFine({ fineId: f.fineId })?.points || 0 });
+  });
+}
+
+/* The penalty linked to a rule. Always null for the worker, who never receives the penalty list. */
+const ruleFine = r => { const f = r && S.fines.get(r.fineId); return f && !f.deleted ? f : null; };
+function ruleActions(r) {
+  const f = ruleFine(r);
+  return `${f ? `<p class="due">If broken: ${esc(f.title)} (\u2212${pts(f.points)})</p>` : ''}<div class="actions">${f ? btn('Apply penalty', 'breach', r.id) : ''}${btn('Edit', 'editRule', r.id, 'quiet')}${btn('Delete', 'delRule', r.id, 'quiet')}</div>`;
+}
+/* The worker is told only the number of points. Bring it up to date before sharing,
+   in case the linked penalty has since been changed or deleted. */
+function syncWarnings() {
+  for (const r of [...S.rules.values()].filter(x => !x.deleted)) {
+    const warn = ruleFine(r)?.points || 0;
+    if (r.warn !== warn) emit('rule.save', { id: r.id, themeId: r.themeId, title: r.title, text: r.text, fineId: r.fineId, warn });
+  }
+}
+/* Take a penalty off the worker's points, after a confirming form. */
+function applyPenalty(x, rule) {
+  form(`Apply: ${x.title}`, [
+    { type: 'note', label: `${rule ? `Rule broken: ${rule.title}. ` : ''}${pts(x.points)} will be deducted from ${S.workerName}. Balance now: ${S.balance}.` },
+    { name: 'note', label: 'Note (optional, the worker will see it)' }
+  ], f => emit('adjust', { amount: -x.points, reason: `Penalty: ${x.title}${rule ? ` \u2013 rule: ${rule.title}` : ''}${f.note.trim() ? ` (${f.note.trim()})` : ''}` }), `Deduct ${pts(x.points)}`);
+}
+
+const banner = text => `<p class="banner" role="alert">${esc(text)}</p>`;
+function penaltyModeForm() {
+  form('Penalty mode', [
+    { type: 'note', label: 'The worker cannot see or buy rewards until this time, or until you turn it off.' },
+    { name: 'until', label: 'Ends at', type: 'datetime-local', required: true }
+  ], f => {
+    if (!(new Date(f.until) > new Date())) { alert('Choose a date and time in the future.'); return false; }
+    emit('penalty.mode', { until: new Date(f.until).toISOString() });
+  }, 'Set');
+}
+/* Worker: false, with a message, if penalty mode started while their screen was open. */
+function rewardsOpen() {
+  if (!L.locked(S, new Date())) return true;
+  alert('Rewards are unavailable for now.'); render(); return false;
+}
+
+/* ---------- bonuses and tips (owner only): points given to the worker ---------- */
+const bonuses = () => [...S.bonuses.values()].filter(x => !x.deleted);
+function bonusSection() {
+  const cards = bonuses().map(x => card(x.title, `+${pts(x.points)}`, '', btn('Give', 'giveBonus', x.id) + btn('Edit', 'editBonus', x.id, 'quiet') + btn('Delete', 'delBonus', x.id, 'quiet')));
+  return section('Bonuses and tips', cards, 'Add rewards you give as extra points, such as "Great effort".') +
+    `<div class="stack">${btn('New bonus', 'newBonus', '', 'quiet')}</div><p class="empty">The worker never sees this list. When you give one, they see those points after your next update.</p>`;
+}
+function bonusForm(id) {
+  const x = S.bonuses.get(id) || {};
+  form(id ? 'Edit bonus' : 'New bonus', [
+    { name: 'title', label: 'Bonus or tip', value: x.title, required: true },
+    { name: 'points', label: 'Points to add', type: 'number', value: x.points, required: true }
+  ], f => {
+    const n = Number(f.points);
+    if (!f.title.trim() || !Number.isInteger(n) || n < 1) { alert('Enter a name and a whole number of 1 or more.'); return false; }
+    emit('bonus.save', { id: id || uid(), title: f.title.trim(), points: n });
+  });
+}
+
+/* ---------- penalties (owner only) ---------- */
+const fines = () => [...S.fines.values()].filter(f => !f.deleted);
+function penaltiesScreen() {
+  const cardOf = f => card(f.title, `\u2212${pts(f.points)}`, '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
+  const on = L.locked(S, new Date());
+  const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards.`) : ''}
+    <button type="button" role="switch" aria-checked="${!!on}" class="switch" data-act="penaltyMode" data-id=""><span>Penalty mode</span><b>${on ? 'On' : 'Off'}</b></button>
+    ${on ? `<div class="stack">${btn('Change end time', 'penaltyUntil', '', 'quiet')}</div>` : ''}
+    <p class="empty">Blocks all rewards for the worker until the time you set. Send an update when you turn it on or off.</p>`;
+  return mode + `<div class="stack">${btn('New penalty', 'newFine')}</div>` + grouped('Common penalties', fines(), cardOf, 'Add the penalties you use often, such as "Late to start" or "Left a mess".', 'penalties') +
+    '<p class="empty">The worker never sees this list. When you apply one, they see that deduction after your next update.</p>';
+}
+function fineForm(id) {
+  const x = S.fines.get(id) || {};
+  form(id ? 'Edit penalty' : 'New penalty', [
+    { name: 'title', label: 'Penalty', value: x.title, required: true },
+    { name: 'points', label: 'Points to deduct', type: 'number', value: x.points, required: true },
+    ...groupFields(fines(), x.group)
+  ], f => {
+    const n = Number(f.points);
+    if (!f.title.trim() || !Number.isInteger(n) || n < 1) { alert('Enter a name and a whole number of 1 or more.'); return false; }
+    emit('fine.save', { id: id || uid(), title: f.title.trim(), points: n, group: pickGroup(f, fines()) });
+  });
+}
+
+function syncScreen() {
+  const n = unsent(), other = db.role === 'owner' ? S.workerName : S.ownerName;
+  const owner = db.role === 'owner';
+  return `<h2>Swap updates</h2><p>${n ? `<b>${owner ? 'Changes not yet saved to the owner file.' : `${n} change${n === 1 ? '' : 's'} not yet sent.`}</b>` : 'Nothing waiting to be sent.'}${db.lastSent ? ` Last saved ${nice(db.lastSent)}.` : ''}</p>
+  <p>${owner ? 'Using two devices? Use one at a time: <b>update from the owner file before you start</b>, and save it when you finish. Choose Save to Files > shared folder > Replace.'
+    : `Save to Files > shared folder > replace your old file. To receive, pick <b>task-track-owner.txt</b>.`}</p>
+  <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${btn(owner ? 'Update from owner file' : 'Import update file', 'importFile')}${owner ? btn('Import worker file', 'importFile') : ''}${btn('Copy as text', 'copy', '', 'quiet')}${btn('Paste update text', 'paste', '', 'quiet')}</div>
+  ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
+  ${db.role === 'worker' ? `<h2>Out of step?</h2><div class="stack">${btn('Reconcile with owner', 'reconcile', '', 'quiet')}</div>` : ''}
+  <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
+  <h2>This phone</h2><p>${db.role === 'owner' ? 'Your record is on this device and in the owner file. Keep a copy of that file somewhere else now and then.' : 'The owner holds the master record. Nothing you ask for counts until they approve it.'}</p><div class="stack">${currentPin() ? btn('Lock now', 'lock', '', 'quiet') : ''}${btn('Erase this phone', 'reset', '', 'danger')}</div>`;
+}
+const screens = {
+  owner: {
+    Inbox: () => (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To grade', jobs('submitted').map(jobCard), 'Nothing to grade.') + section('Purchases', buys('pending').map(buyCard), 'None.') + section('Waiting on the worker', [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
+    Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('New task', 'newTask', '', 'quiet')}</div>` + grouped('Task list', items('task'), itemCard, 'Add your first task.', 'tasks'),
+    Rewards: () => `<div class="stack">${btn('New reward', 'newReward')}</div>` + grouped('Reward list', items('reward'), itemCard, 'Add your first reward.', 'rewards') + bonusSection(),
+    Rules: rulebook,
+    Penalties: penaltiesScreen,
+    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + section('History', history(), 'No points yet.'),
+    Sync: syncScreen
+  },
+  worker: {
+    Rules: rulebook,
+    'To do': () => `<div class="stack">${btn('Log something I did', 'log')}</div>` + section('Mandatory', urgent(jobs(...OPEN).filter(j => j.mandatory)).map(jobCard), 'Nothing mandatory.') + section('Requests for you', urgent(jobs('offered').filter(j => !j.mandatory)).map(jobCard), 'No new requests.') + section('In progress', urgent(jobs('accepted', 'redo').filter(j => !j.mandatory)).map(jobCard), 'Nothing on the go.') + section('Awaiting grade', jobs('submitted').map(jobCard), 'Nothing waiting.') + section('Recently closed', jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), 'Nothing yet.') + section('Turned down', refused(), 'Nothing.'),
+    Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + grouped('Available tasks', items('task'), itemCard, 'No tasks yet.', 'tasks'),
+    Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (L.locked(S, new Date()) ? banner(`Rewards are unavailable until ${when(L.locked(S, new Date()).until)}.`) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
+    Points: () => section('History', history(), 'No points yet.'),
+    Sync: syncScreen
+  }
+};
+
+function render() {
+  if (!db) {
+    $('header').innerHTML = '<h1>Task Track</h1>';
+    $('nav').innerHTML = '';
+    $('main').innerHTML = `<p>Tasks earn points, points buy rewards. Who uses this phone?</p>
+      <h2>Owner</h2><div class="stack">${btn('Set up as owner', 'startOwner')}</div>
+      <p>Already set up on another device? Save the owner file there, then:</p><div class="stack">${btn('Add this owner device', 'joinOwner', '', 'quiet')}${btn('Paste owner file text', 'joinOwnerPaste', '', 'quiet')}</div>
+      <h2>Worker</h2><p>Get the first update from the owner, then:</p><div class="stack">${btn('Import owner\'s file', 'joinFile')}${btn('Paste owner\'s text', 'joinPaste', '', 'quiet')}</div>`;
+    return;
+  }
+  S = db.role === 'owner' ? L.build(db.events, db.queue) : L.preview(db.events, waiting());
+  if (currentPin() && !unlocked) {
+    const owner = db.role === 'owner';
+    $('header').innerHTML = '<h1>Task Track</h1>';
+    $('nav').innerHTML = '';
+    $('main').innerHTML = `<p>${owner ? "This is the owner's phone." : 'Enter your PIN to continue.'}</p><div class="stack">${btn('Unlock', 'unlock')}${owner
+      ? btn('Forgot PIN', 'forgotPin', '', 'quiet')
+      : `</div><p>Forgotten it? Ask the owner to set a new one, then import their update.</p><div class="stack">${btn("Import owner's file", 'importFile', '', 'quiet')}${btn("Paste owner's text", 'paste', '', 'quiet')}`}</div>`;
+    return;
+  }
+  const views = screens[db.role];
+  if (!views[tab]) tab = Object.keys(views)[0];
+  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `Owner · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}`;
+  $('main').innerHTML = views[tab]();
+  filterRules();
+  const n = unsent();
+  const must = jobs(...OPEN).filter(j => j.mandatory).length;
+  const fines = db.role === 'owner' ? penaltiesDue().length : 0;
+  $('nav').innerHTML = Object.keys(views).map(k => `<button type="button" data-act="tab" data-id="${k}" class="${k === tab ? 'on' : ''}">${k}${k === 'Sync' && n ? `<i>${n}</i>` : ''}${k === 'To do' && must ? `<i>${must}</i>` : ''}${k === 'Rewards' && news().length ? `<i>${news().length}</i>` : ''}${k === 'Inbox' && fines ? `<i>${fines}</i>` : ''}</button>`).join('');
+}
+
+document.addEventListener('input', e => { if (e.target.id === 'find') { queries[tab] = e.target.value; filterRules(); } });
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset.id); });
+// Lock PIN-protected screens whenever the app is left (but not while a share sheet or file picker is up).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (!busy && db && currentPin()) { unlocked = false; $('#dlg').close(); render(); } }
+  else if (!$('#dlg').open) render();
+});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+setInterval(() => { if (db && !document.hidden && !$('#dlg').open && tab !== 'Rules' && document.activeElement.id !== 'find') render(); }, 30000);
+/* Updates. A new version installs in the background; "Reload app" switches to it. */
+function showUpdate() {
+  if (document.getElementById('update')) return;
+  const b = document.createElement('div');
+  b.id = 'update';
+  b.innerHTML = `<span>A new version is ready.</span>${btn('Reload app', 'reload')}`;
+  document.body.appendChild(b);
+}
+const readVersion = () => window.caches && caches.keys().then(k => {
+  appVersion = Math.max(0, ...k.map(n => +(/^task-track-(\d+)$/.exec(n) || [])[1] || 0)) || '';
+});
+if ('serviceWorker' in navigator) {
+  let had = !!navigator.serviceWorker.controller; // the very first install is not an update
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) showUpdate(); had = true; });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    return navigator.serviceWorker.ready.then(readVersion).then(() => { if (!$('#dlg').open) render(); });
+  }).catch(() => {});
+}
+async function reloadApp() {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return location.reload();
+    const running = appVersion;
+    await reg.update();
+    const next = reg.installing || reg.waiting;
+    if (next) await new Promise((done, fail) => {
+      const check = () => { if (next.state === 'activated') done(); else if (next.state === 'redundant') fail(new Error('install failed')); };
+      next.addEventListener('statechange', check); check();
+      setTimeout(() => fail(new Error('timed out')), 30000);
+    });
+    await readVersion();
+    if (!next && !document.getElementById('update') && appVersion === running) return alert(`You have the latest version${appVersion ? ` (${appVersion})` : ''}.`);
+    location.reload();
+  } catch (e) { alert('Could not get the latest version. Check your internet connection and try again. Your data is unchanged.'); }
+}
+render();

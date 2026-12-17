@@ -1,1 +1,98 @@
-# TaskApp
+# Task Track
+
+## Put it on the iPhones
+An iPhone can only install a web app from an https address. Only the app's code goes there; your tasks and points never leave the phones except in the updates you send yourselves.
+
+One free option is GitHub Pages:
+1. Create a GitHub account and a new public repository.
+2. Upload every file in this folder to it (not the zip itself).
+3. In the repository: Settings > Pages > Deploy from a branch > main > /(root).
+4. After a minute or two GitHub shows the address.
+
+On each iPhone: open the address in Safari, tap Share > Add to Home Screen, then open it from the new icon.
+**Set up only from the Home Screen icon.** Safari and the icon keep separate data.
+
+## Set up the shared iCloud folder (once)
+1. Owner: in the Files app, create a folder in iCloud Drive, for example "Task Track".
+2. Touch and hold the folder > Share (or Collaborate). Invite only the worker, and allow changes.
+3. Worker: open the invitation. The folder appears in the worker's iCloud Drive.
+
+## Who controls the data
+Only the owner's devices can change the record. A worker file holds requests only, and nothing counts until the owner approves it.
+
+## The files
+- **task-track-owner.txt:** saved by the owner. Its shared part (shared passphrase) is what workers read. Its private part (owner passphrase) holds your full state, including the penalty list, PINs and requests awaiting approval.
+- **task-track-worker-xxxx.txt:** one per worker device, holding that device's requests.
+
+## First use
+1. Owner: "Set up as owner" and set a PIN. Sync > Save owner file. You choose a shared passphrase, tap again, choose an owner passphrase, tap again, then Save to Files in the shared folder.
+2. Worker: Import owner's file > enter the shared passphrase (tell it face to face).
+
+## More devices
+- **Owner:** on the new device choose "Add this owner device", pick the owner file, enter the owner passphrase, then the shared one, then unlock with your PIN.
+- **Use one owner device at a time.** Tap Update from owner file before you start and Save owner file when you finish. The app asks before a load would throw away changes, but it cannot stop you saving an out-of-date device over a newer file.
+- **Worker:** any number of devices. Each imports the owner file, and Reconcile with owner resets a device to it at any time. A request appears on their other devices after you have imported it and saved the owner file.
+
+## Day to day
+- Worker: Sync > Send > Save to Files > shared folder.
+- Owner: Import worker file (one per worker device), deal with the Inbox, Save owner file > Replace.
+
+## Security
+- AES-256-GCM, keys from your passphrases (PBKDF2-SHA256, 600,000 iterations). Altered files are rejected.
+- Never share the owner passphrase. The worker can delete or overwrite files in the folder, so keep an occasional copy of the owner file elsewhere.
+- PINs lock the screen; they do not encrypt data on the device. Use an iPhone passcode.
+
+## Names, PINs and passphrases (owner: Sync > Names and passwords)
+Change names, owner PIN, worker PIN, either passphrase, or the recovery code, then save the owner file. Nothing can be viewed once set, only replaced. A forgotten owner PIN needs the recovery code.
+
+## Deadlines and mandatory tasks
+Tasks > Assign lets the owner set a date and time and mark the task mandatory. Change either later with Deadline / mandatory on the open task. Mandatory tasks go straight to the worker's to-do list in red, cannot be declined or given up, and are counted on the To do tab. A mandatory task with a deadline can carry a deduction. The worker sees the warning ("Miss this and lose N pts") until the deadline. If it is missed, only the owner sees it, under Penalties to confirm in the Inbox. Confirm (the amount can be changed) or Waive. Points move only on Confirm, and the worker sees it after the next update.
+- Import the worker's latest file before confirming. Work they marked done in time raises no penalty. If you confirm and then find it was on time, add the points back from the Points tab.
+- The "done" time comes from the worker's phone and is shown on the approval card.
+- Work turned down, rejected or sent back after the deadline counts as not done. To give more time with Redo, move the deadline.
+Late work without a deduction is only flagged. There are no notifications, so send an update as soon as you assign.
+
+## Penalties (owner only)
+The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
+
+## Worker Rulebook
+The Rules tab holds themes (for example Cleaning) with items under each. Only the owner can add, edit or delete. Send an update for changes to reach the worker, who gets a read-only, searchable copy and lands on this screen when opening the app.
+
+
+## Points
+- Award = full points x (accuracy % + completeness %) / 200, rounded. You can override it.
+  Example: 20 points, 75% and 100%: 20 x 175 / 200 = 17.5, rounded to 18.
+- Ad hoc tasks can be done any number of times, and are available again as soon as one is marked done. Each is graded separately. When marking an ad hoc task (or "Something else") done, the worker can enter a number of times (up to 20). Each arrives as its own request, to be graded or turned down on its own.
+- Weekly tasks reset on Monday. Pending purchases hold back points.
+- To pause a reward, tap **Make unavailable** and choose when it returns. It comes back by itself. Send an update so the worker sees it; both phones use their own clock.
+- Approving a purchase completes it. The worker is told when they next import your update, and the Rewards tab shows a badge until they tap **OK, got it**.
+- A request carries the price the worker saw. If your list says otherwise, the Inbox warns you.
+
+## Changing the code
+After editing any file, change VERSION in sw.js, then close and reopen the app twice.
+
+## Missed mandatory tasks
+- Once the deadline passes, the worker cannot mark the task done. They can **Request extension** or **Mark as failed**. Both need your approval.
+- Your Inbox lists it under **Missed deadlines**: **Deduct and close**, **Waive and close** or **Give more time**. After closing, you can send it again with a new deadline and penalty.
+
+## Groups and search
+- Give a task, reward or penalty a **Group** when you add or edit it. Lists are shown by group, with ungrouped items under **Other**.
+- The search box filters by name, details or group.
+
+## Penalties for rules
+- When adding or editing a rule, you can link one of your penalties to it.
+- **Apply penalty** on the rule deducts it after you confirm. The worker sees only "Break this and lose N points" on that rule, not your penalty list. It updates when you next send an update.
+
+## Penalty mode
+- On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off.
+- Send an update when you turn it on or off. Both phones use their own clock.
+
+## Bonuses and tips
+- On your **Rewards** tab, under **Bonuses and tips**, add ones you use often. **Give** adds the points after you confirm.
+- The worker never sees the list, only the points you give, with the name and any message.
+
+## One-off tasks
+- On **Tasks**, **One-off task** sends a single task with details and an optional deadline straight to the worker. It is not added to your task list.
+
+## Updating
+Upload the new files over the old ones. Then tap **Sync** > **Reload app** on each phone (or the **A new version is ready** notice). Your data is kept.

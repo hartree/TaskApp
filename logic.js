@@ -1,0 +1,201 @@
+/* Task Track: rules. State is rebuilt from an append-only event list, so two
+   phones that hold the same events always show the same totals. */
+(function (root) {
+  'use strict';
+  const num = v => (Number.isFinite(+v) ? Math.round(+v) : 0);
+  const str = v => String(v == null ? '' : v).slice(0, 500);
+  const pad = n => String(n).padStart(2, '0');
+  const day = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  function periodKey(repeat, date) {
+    const d = new Date(date);
+    if (repeat === 'daily') return day(d);
+    if (repeat === 'weekly') { d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return day(d); }
+    if (repeat === 'monthly') return day(d).slice(0, 7);
+    return 'once';
+  }
+  /* What a worker may ASK for. Nothing here counts until the owner decides. */
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest'];
+  const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
+    !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
+  const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
+  const is = (x, ...st) => !!x && st.includes(x.status);
+
+  const OPEN = ['offered', 'accepted', 'redo'];
+  /* A mandatory task whose deadline has passed: it can no longer just be completed. */
+  const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
+  const blank = () => ({ ownerName: 'Owner', workerName: 'Worker', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
+  const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ at, amount, reason, balance: s.balance }); };
+  const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
+
+  function newJob(s, d, at, status) {
+    const item = s.items.get(d.taskId);
+    s.jobs.set(d.jobId, { id: str(d.jobId), taskId: d.taskId ? str(d.taskId) : null, title: item ? item.title : str(d.title), points: Math.max(0, num(d.points)), period: str(d.period), note: str(d.note), due: str(d.due), mandatory: !!d.mandatory, penalty: Math.max(0, num(d.penalty)), sentAt: status === 'submitted' ? str(d.sentAt || at) : '', status, at });
+  }
+
+  /* Apply one worker request. preview = not yet approved, so never move points. */
+  function request(s, e, preview) {
+    const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
+    const set = (x, patch) => Object.assign(x, patch, { at: e.at, waiting: preview });
+    const made = (map, id) => { if (preview) map.get(id).waiting = true; };
+    switch (e.type) {
+      case 'job.accept':
+        if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0 }, e.at, 'accepted'); made(s.jobs, d.jobId); } else if (is(job, 'offered')) set(job, { status: 'accepted' }); break;
+      case 'job.log': if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0, sentAt: e.sent || e.at }, e.at, 'submitted'); made(s.jobs, d.jobId); } break;
+      case 'job.decline': if (is(job, 'offered') && !job.mandatory) set(job, { status: 'declined' }); break;
+      case 'job.drop': if (is(job, 'accepted', 'redo') && !job.mandatory) set(job, { status: 'dropped' }); break;
+      case 'job.submit': if (is(job, 'accepted', 'redo')) set(job, { status: 'submitted', note: str(d.note), sentAt: e.sent || e.at }); break;
+      case 'job.extend':
+        if (job && OPEN.includes(job.status)) set(job, preview ? { extension: str(d.due) } : { due: str(d.due), fined: undefined }); break;
+      case 'job.fail': if (job && OPEN.includes(job.status)) set(job, { status: 'failed', note: str(d.note) }); break;
+      case 'buy.request':
+        if (!buy) { s.buys.set(d.buyId, { id: str(d.buyId), rewardId: d.rewardId ? str(d.rewardId) : null, title: str(d.title), cost: Math.max(0, num(d.cost)), status: 'pending', at: e.at }); made(s.buys, d.buyId); } break;
+      case 'buy.cancel': if (is(buy, 'pending', 'countered')) set(buy, { status: 'cancelled' }); break;
+      case 'buy.agree':
+        if (is(buy, 'countered')) {
+          if (preview) set(buy, { agreeing: true });
+          else { set(buy, { status: 'approved' }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); }
+        } break;
+    }
+  }
+
+  /* Can the owner approve this request as things stand? */
+  function can(s, e) {
+    const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
+    const item = s.items.get(d.taskId), free = !item || taskFree(s, item, e.at);
+    switch (e.type) {
+      case 'job.accept': return job ? job.status === 'offered' : !!item && !item.archived && free;
+      case 'job.log': return !job && (free || (!!item && item.repeat === 'adhoc'));
+      case 'job.decline': return is(job, 'offered') && !job.mandatory;
+      case 'job.drop': return is(job, 'accepted', 'redo') && !job.mandatory;
+      case 'job.submit': return is(job, 'accepted', 'redo') && !expired(job, e.at);
+      case 'job.extend': return expired(job, e.at) && new Date(d.due) > new Date(e.at);
+      case 'job.fail': return expired(job, e.at);
+      case 'buy.request': { const r = s.items.get(d.rewardId); return !buy && !locked(s, e.at) && (!d.rewardId || (!!r && !r.archived && rewardFree(s, r) && !held(s, d.rewardId, e.at))); }
+      case 'buy.cancel': return is(buy, 'pending', 'countered');
+      case 'buy.agree': return is(buy, 'countered') && !locked(s, e.at);
+      case 'item.suggest': return true;
+    }
+    return false;
+  }
+
+  /* Flag missed deadlines for the owner. Nothing is deducted here: points only
+     move when the owner confirms (job.penalty). "In time" = marked done by the
+     deadline and not rejected or sent back. */
+  function finalise(s, waiting, now) {
+    for (const j of s.jobs.values()) {
+      j.penaltyDue = false;
+      if (!j.mandatory || !j.penalty || !j.due || j.fined !== undefined || j.status === 'withdrawn') continue;
+      const due = new Date(j.due);
+      if (!(due < now)) continue;
+      j.penaltyDue = !((['submitted', 'done'].includes(j.status) && new Date(j.sentAt) <= due) ||
+        waiting.some(r => r.type === 'job.submit' && r.d.jobId === j.id && new Date(r.at) <= due));
+    }
+    reserve(s);
+    return s;
+  }
+
+  /* The record is built from the owner's events only. */
+  function replay(events) {
+    const s = blank();
+    for (const e of events) {
+      const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
+      const set = (x, patch) => Object.assign(x, patch, { at: e.at });
+      switch (e.type) {
+        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; break;
+        case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
+        case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
+        case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
+        case 'item.save':
+          s.items.set(d.id, { id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), archived: !!d.archived }); break;
+        case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
+        case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
+        case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to) }); break;
+        case 'offer.clear': s.offers.delete(d.itemId); break;
+        case 'reward.hold': s.holds.set(d.itemId, { from: e.at, until: str(d.until) }); break;
+        case 'reward.release': s.holds.delete(d.itemId); break;
+        case 'penalty.mode': {
+          // periods are kept, so a request made during one stays refused after it ends
+          const on = locked(s, e.at);
+          if (!d.until) { if (on) on.until = e.at; }
+          else if (on) on.until = str(d.until);
+          else s.lockdowns.push({ from: e.at, until: str(d.until) });
+          break;
+        }
+        case 'decide':
+          if (s.decided.has(d.reqId)) break;
+          s.decided.add(d.reqId);
+          if (d.ok && d.req && REQUESTS.includes(d.req.type)) request(s, { type: d.req.type, d: d.req.d, at: e.at, sent: d.req.at }, false);
+          else if (!d.ok) s.refused.push({ what: str(d.what), reason: str(d.reason), at: e.at });
+          break;
+        case 'job.offer':
+          if (!job) {
+            newJob(s, d, e.at, d.mandatory ? 'accepted' : 'offered');
+            if (s.jobs.has(d.replaces)) s.jobs.get(d.replaces).resent = true;
+          } break;
+        case 'job.terms':
+          if (is(job, 'offered', 'accepted', 'redo')) set(job, { fined: str(d.due) === job.due ? job.fined : undefined, due: str(d.due), mandatory: !!d.mandatory, penalty: Math.max(0, num(d.penalty)), status: d.mandatory && job.status === 'offered' ? 'accepted' : job.status });
+          break;
+        case 'job.penalty':
+          if (job && job.fined === undefined) {
+            job.fined = Math.max(0, num(d.amount));
+            if (job.fined) post(s, e.at, -job.fined, `Missed deadline: ${job.title}`);
+          }
+          if (d.close && job && OPEN.includes(job.status)) set(job, { status: 'failed' });
+          break;
+        case 'job.withdraw': if (is(job, 'offered', 'accepted', 'redo')) set(job, { status: 'withdrawn' }); break;
+        case 'job.redo': if (is(job, 'submitted')) set(job, { status: 'redo', feedback: str(d.feedback) }); break;
+        case 'job.reject': if (is(job, 'submitted')) set(job, { status: 'rejected', feedback: str(d.feedback) }); break;
+        case 'job.grade':
+          if (is(job, 'submitted')) {
+            const award = Math.max(0, num(d.award));
+            set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback) });
+            post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)`);
+          } break;
+        case 'buy.decline': if (is(buy, 'pending')) set(buy, { status: 'declined', reason: str(d.reason) }); break;
+        case 'buy.counter': if (is(buy, 'pending')) set(buy, { status: 'countered', cost: Math.max(0, num(d.cost)), reason: str(d.reason) }); break;
+        case 'buy.approve': if (is(buy, 'pending')) { set(buy, { status: 'approved' }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); } break;
+        case 'buy.fulfil': if (is(buy, 'approved')) set(buy, { status: 'delivered' }); break;
+        case 'adjust': if (num(d.amount)) post(s, e.at, num(d.amount), str(d.reason)); break;
+      }
+    }
+    return s;
+  }
+  /* waiting = requests received but not yet decided. */
+  const build = (events, waiting = [], now = new Date()) => finalise(replay(events), waiting, now);
+  /* Worker's screen: the owner's record plus their own unapproved requests. */
+  function preview(events, requests, now = new Date()) {
+    const s = replay(events);
+    for (const r of requests) if (!s.decided.has(r.id)) request(s, r, true);
+    return finalise(s, [], now);
+  }
+
+  function price(state, item, today) {
+    const o = state.offers.get(item.id);
+    const live = !!o && o.from <= today && today <= o.to;
+    return { points: live ? o.points : item.points, offer: live ? o : null, upcoming: o && today < o.from ? o : null };
+  }
+  function taskFree(state, item, now) {
+    // Ad hoc: no limit. Only hidden while one is still open, to avoid accidental doubles.
+    if (item.repeat === 'adhoc') return ![...state.jobs.values()].some(j => j.taskId === item.id && ['offered', 'accepted', 'redo'].includes(j.status));
+    const period = periodKey(item.repeat, now);
+    return ![...state.jobs.values()].some(j => j.taskId === item.id && j.period === period && ['offered', 'accepted', 'redo', 'submitted', 'done'].includes(j.status));
+  }
+  /* The reward's hold if it covers time t, else null. It lifts itself at `until`. */
+  function held(state, itemId, t) {
+    const h = state.holds.get(itemId), at = new Date(t);
+    return h && at >= new Date(h.from) && at < new Date(h.until) ? h : null;
+  }
+  /* Penalty mode covering time t, else null. It lifts itself at `until`. */
+  function locked(state, t) {
+    const at = new Date(t);
+    return state.lockdowns.find(x => at >= new Date(x.from) && at < new Date(x.until)) || null;
+  }
+  function rewardFree(state, item) {
+    return item.repeat !== 'once' || ![...state.buys.values()].some(b => b.rewardId === item.id && ['pending', 'countered', 'approved', 'delivered'].includes(b.status));
+  }
+  const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
+
+  const api = { build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day };
+  if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
+})(this);
