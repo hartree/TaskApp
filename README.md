@@ -83,6 +83,14 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 - When adding or editing a rule, you can link one of your penalties to it.
 - **Apply penalty** on the rule deducts it after you confirm. The worker sees only "Break this and lose N points" on that rule, not your penalty list. It updates when you next send an update.
 
+## Restrictions
+A restriction takes no points. It asks the worker to do, or not do, something for a while (for example "No phone this evening").
+- **Owner:** the **Restrictions** tab holds your saved list (with groups and search). **Start** one now or later, or use **One-off restriction** for one you do not want to keep. Set how long it lasts in hours, an end time, or neither (it then lasts until you end it). **Edit** or **End now** at any time.
+- **Scheduled:** one with a start time in the future is shown only to you. It is held back from the worker's file until it starts. When the start time passes while your app is open, it is released and counts as a change to send (the Sync tab shows it, or it goes by itself if you use the server). If your app was closed, this happens the next time you open it, and the worker's countdown still ends at the time you set.
+- **Penalties:** a penalty can now either deduct points or apply a restriction. Choose **What happens** when you add or edit it. **Apply** starts the restriction (you can set when) and takes no points. Linked to a rule, the worker sees "Break this and a restriction may apply".
+- **Worker:** a **Restrictions** tab (with a red count) and a red notice on other tabs show what is active, with the time left. They cannot dismiss one.
+- **Lifting early:** the worker taps **Ask to lift early** and offers either points or a different restriction in words, with its own end time. It arrives in your Inbox. **Approve** ends the restriction (and takes the points, or starts the new one-off restriction). **Amend** lets you change the points, the wording or the end time first. **Turn down** changes nothing and tells the worker, with your reason.
+
 ## Penalty mode
 - On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off.
 - Send an update when you turn it on or off. Both phones use their own clock.

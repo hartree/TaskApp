@@ -15,7 +15,7 @@
     return 'once';
   }
   /* What a worker may ASK for. Nothing here counts until the owner decides. */
-  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest'];
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift'];
   const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
     !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
@@ -24,9 +24,23 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ ownerName: 'Owner', workerName: 'Worker', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
+  const blank = () => ({ ownerName: 'Owner', workerName: 'Worker', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
+
+  const det = v => String(v == null ? '' : v).slice(0, 2000);
+  const iso = (v, fallback = '') => { const t = Date.parse(v); return Number.isNaN(t) ? fallback : new Date(t).toISOString(); };
+  /* A restriction takes no points: it asks the worker to do (or not do) something for a while. It ends at
+     `end` (or never, if blank) or when the owner ends it, whichever is first. */
+  const restrEnd = r => { const t = [r.end, r.endedAt].filter(Boolean).map(x => +new Date(x)); return t.length ? Math.min(...t) : Infinity; };
+  const restrStatus = (r, t = new Date()) => { const at = +new Date(t); return at >= restrEnd(r) ? 'ended' : at < +new Date(r.start) ? 'upcoming' : 'active'; };
+  function addRestr(s, d, at) {
+    const old = s.restrs.get(d.id);
+    if (old && old.endedAt && +new Date(old.endedAt) <= +new Date(at)) return; // already ended: cannot be edited back to life
+    const start = iso(d.start, at), end = iso(d.end);
+    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces),
+      endedAt: old ? old.endedAt : '', lifted: old ? old.lifted : false, released: old ? old.released : +new Date(start) <= +new Date(at), at });
+  }
 
   function newJob(s, d, at, status) {
     const item = s.items.get(d.taskId);
@@ -51,6 +65,15 @@
       case 'buy.request':
         if (!buy) { s.buys.set(d.buyId, { id: str(d.buyId), rewardId: d.rewardId ? str(d.rewardId) : null, title: str(d.title), cost: Math.max(0, num(d.cost)), status: 'pending', at: e.at }); made(s.buys, d.buyId); } break;
       case 'buy.cancel': if (is(buy, 'pending', 'countered')) set(buy, { status: 'cancelled' }); break;
+      case 'restr.lift': {
+        const r = s.restrs.get(d.restrId);
+        if (!r || restrStatus(r, e.at) !== 'active') break;
+        if (preview) { r.lift = { points: Math.max(0, num(d.points)), alt: str(d.alt), altEnd: iso(d.altEnd) }; r.waiting = true; break; }
+        r.endedAt = iso(e.at); r.lifted = true; r.denied = null;
+        if (num(d.points) > 0) post(s, e.at, -Math.max(0, num(d.points)), `Restriction lifted early: ${r.title}`);
+        else if (d.alt) addRestr(s, { id: d.liftId, title: d.alt, details: `Offered in place of: ${r.title}`, start: e.at, end: d.altEnd, oneOff: true, replaces: r.id }, e.at);
+        break;
+      }
       case 'buy.agree':
         if (is(buy, 'countered')) {
           if (preview) set(buy, { agreeing: true });
@@ -60,7 +83,7 @@
   }
 
   /* Can the owner approve this request as things stand? */
-  function can(s, e) {
+  function can(s, e, now = new Date()) {
     const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
     const item = s.items.get(d.taskId), free = !item || taskFree(s, item, e.at);
     switch (e.type) {
@@ -75,6 +98,12 @@
       case 'buy.cancel': return is(buy, 'pending', 'countered');
       case 'buy.agree': return is(buy, 'countered') && !locked(s, e.at);
       case 'item.suggest': return true;
+      case 'restr.lift': {
+        // Exactly one offer: points the worker can afford, or a restriction of their own with an end time still to come.
+        const r = s.restrs.get(d.restrId), pointsOffer = num(d.points) > 0, altOffer = !!str(d.alt).trim();
+        if (!r || restrStatus(r, now) !== 'active' || pointsOffer === altOffer) return false;
+        return pointsOffer ? num(d.points) <= s.balance - (s.reserved || 0) : !!iso(d.altEnd) && new Date(d.altEnd) > new Date(now) && !!d.liftId;
+      }
     }
     return false;
   }
@@ -105,11 +134,15 @@
         case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; break;
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
-        case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
+        case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: str(d.restrId), deleted: !!d.deleted }); break;
+        case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), hours: Math.max(0, num(d.hours)), deleted: !!d.deleted }); break;
+        case 'restr.set': addRestr(s, d, e.at); break;
+        case 'restr.go': { const r = s.restrs.get(d.id); if (r) r.released = true; break; }
+        case 'restr.end': { const r = s.restrs.get(d.id); if (r && !r.endedAt) r.endedAt = e.at; break; }
         case 'item.save':
           s.items.set(d.id, { id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), archived: !!d.archived }); break;
         case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
-        case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
+        case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
         case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to) }); break;
         case 'offer.clear': s.offers.delete(d.itemId); break;
         case 'reward.hold': s.holds.set(d.itemId, { from: e.at, until: str(d.until) }); break;
@@ -126,7 +159,11 @@
           if (s.decided.has(d.reqId)) break;
           s.decided.add(d.reqId);
           if (d.ok && d.req && REQUESTS.includes(d.req.type)) request(s, { type: d.req.type, d: d.req.d, at: e.at, sent: d.req.at }, false);
-          else if (!d.ok) s.refused.push({ what: str(d.what), reason: str(d.reason), at: e.at });
+          else if (!d.ok) {
+            s.refused.push({ what: str(d.what), reason: str(d.reason), at: e.at, restrId: d.lift ? str(d.lift.restrId) : '' });
+            const r = d.lift && s.restrs.get(d.lift.restrId);
+            if (r) r.denied = { at: e.at, reason: str(d.reason) };
+          }
           break;
         case 'job.offer':
           if (!job) {
@@ -196,6 +233,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day };
+  const api = { build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);

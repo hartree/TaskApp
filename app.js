@@ -26,11 +26,18 @@ function emit(type, d) {
 function ask(type, d) { db.requests.push(stamp(type, d)); save(); render(); }
 function decide(r, ok, extra = {}) {
   db.queue = db.queue.filter(q => q.id !== r.id);
-  emit('decide', { reqId: r.id, ok, what: describe(r), req: ok ? { type: r.type, at: r.at, d: { ...r.d, ...extra.d } } : null, reason: extra.reason || '' });
+  emit('decide', { reqId: r.id, ok, what: describe(r), req: ok ? { type: r.type, at: r.at, d: { ...r.d, ...extra.d } } : null, reason: extra.reason || '', lift: r.type === 'restr.lift' ? { restrId: r.d.restrId, liftId: r.d.liftId } : undefined });
 }
 const queued = id => db.queue.find(q => q.id === id);
-const PRIVATE = ['fine.save', 'bonus.save'];
+const PRIVATE = ['fine.save', 'bonus.save', 'restr.save'];
+const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
 const shared = e => !PRIVATE.includes(e.type);
+/* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
+function sharedEvents(events, now = new Date()) {
+  const start = new Map();
+  for (const e of events) if (e.type === 'restr.set') start.set(e.d.id, new Date(e.d.start || e.at));
+  return events.filter(e => shared(e) && !(RESTR_EVENTS.includes(e.type) && start.has(e.d.id) && start.get(e.d.id) > now));
+}
 const unsent = () => { if (db.role === 'owner' && mark() === db.savedMark) return 0; const k = new Set(db.sent); const n = (db.role === 'owner' ? db.events : db.requests).filter(e => !k.has(e.id)).length; return db.role === 'owner' ? Math.max(1, n) : n; };
 const items = kind => [...S.items.values()].filter(i => i.kind === kind && !i.archived);
 const jobs = (...st) => [...S.jobs.values()].filter(j => st.includes(j.status)).sort((a, b) => b.at.localeCompare(a.at));
@@ -114,7 +121,7 @@ const mark = () => JSON.stringify([db.events.map(e => e.id), db.queue.map(q => q
 async function ownerFile() {
   syncWarnings();
   const saveId = uid(), history = [...(db.history || []), db.saveId].filter(Boolean).slice(-50);
-  const shared_ = { kind: 'update', role: 'owner', pairId: db.pairId, events: db.events.filter(shared), pending: db.queue, history, saveId };
+  const shared_ = { kind: 'update', role: 'owner', pairId: db.pairId, events: sharedEvents(db.events), pending: db.queue, history, saveId };
   const priv = { kind: 'owner', pairId: db.pairId, events: db.events, queue: db.queue, pin: db.pin, recovery: db.recovery, saveId, history };
   const text = JSON.stringify({ app: 'points-pact', v: 3, shared: await Crypt.seal(secret, shared_), private: await Crypt.seal(ownerSecret, priv) });
   const snapshot = mark(), ids = db.events.map(e => e.id);
@@ -255,7 +262,15 @@ const news = () => (db.news || []).map(id => S.buys.get(id)).filter(b => b && OU
 function noteOutcomes(before, after) {
   const fresh = [...after.buys.values()].filter(b => OUTCOME[b.status] && OUTCOME[(before.buys.get(b.id) || {}).status] !== OUTCOME[b.status]);
   db.news = [...new Set([...(db.news || []), ...fresh.map(b => b.id)])];
-  return fresh.map(b => `\n${OUTCOME[b.status]}: ${b.title} (${b.cost} pts)`).join('');
+  const lines = fresh.map(b => `\n${OUTCOME[b.status]}: ${b.title} (${b.cost} pts)`);
+  const now = new Date();
+  for (const r of after.restrs.values()) {
+    const was = before.restrs.get(r.id);
+    if (!was && L.restrStatus(r, now) === 'active') lines.push(`\nNew restriction: ${r.title}${r.end ? ` (until ${when(r.end)})` : ''}`);
+    else if (was && r.lifted && !was.lifted) lines.push(`\nRestriction lifted early: ${r.title}`);
+  }
+  for (const x of after.refused.slice(before.refused.length)) if (x.restrId) lines.push(`\nRequest turned down: ${x.what}${x.reason ? ` (${x.reason})` : ''}`);
+  return lines.join('');
 }
 /* Worker: everything waiting for the owner, from this device or (via the owner file) another. */
 const waiting = () => [...new Map([...(db.others || []), ...db.requests].map(r => [r.id, r])).values()].sort((a, b) => a.at.localeCompare(b.at));
@@ -430,6 +445,14 @@ const acts = {
   penaltyMode: () => { if (!L.locked(S, new Date())) penaltyModeForm(); else if (confirm('Turn penalty mode off now?')) emit('penalty.mode', { until: '' }); },
   penaltyUntil: () => penaltyModeForm(),
   newFine: () => fineForm(), editFine: id => fineForm(id),
+  newRestrTpl: () => restrTplForm(), editRestrTpl: id => restrTplForm(id),
+  delRestrTpl: id => { const x = S.restrList.get(id); if (confirm(`Delete "${x.title}" from the saved list? Restrictions already running carry on.`)) emit('restr.save', { ...x, deleted: true }); },
+  startRestr: id => startRestriction(S.restrList.get(id)),
+  oneOffRestr: () => startRestriction({ title: '', details: '', hours: 0 }, { oneOff: true }),
+  editRestr: id => editRestriction(id),
+  endRestr: id => { const r = S.restrs.get(id), up = L.restrStatus(r, new Date()) === 'upcoming'; if (confirm(up ? `Cancel the scheduled restriction "${r.title}"?` : `End "${r.title}" now?`)) emit('restr.end', { id }); },
+  liftAsk: id => liftAsk(id),
+  reqLift: id => reqLift(id),
   delFine: id => { const x = S.fines.get(id); if (confirm(`Delete "${x.title}" from the list? Past deductions are kept.`)) emit('fine.save', { ...x, deleted: true }); },
   applyFine: id => applyPenalty(S.fines.get(id)),
   breach: id => { const r = S.rules.get(id); applyPenalty(ruleFine(r), r); },
@@ -553,6 +576,7 @@ const acts = {
       decide(r, true); return emit('buy.approve', { buyId: r.d.buyId });
     }
     if (r.type === 'job.extend' && !(new Date(r.d.due) > new Date())) return alert('The date asked for has already passed. Use Change date.');
+    if (r.type === 'restr.lift' && !L.can(S, r)) return alert('That offer no longer works: the restriction has ended, there are not enough points, or the end time has passed. Use Amend or Turn down.');
     decide(r, true);
   },
   reqExtend: id => { const r = queued(id); form('Amend and approve', [{ name: 'due', label: 'New deadline', type: 'datetime-local', value: r.d.due, required: true }], f => { if (!dueOk(f.due)) return false; decide(r, true, { d: { due: f.due } }); }, 'Approve'); },
@@ -752,7 +776,7 @@ function describe(r) {
   const task = (item && item.title) || (job && job.title) || d.title || queuedTitle(d.jobId) || 'a task';
   const reward = (buy && buy.title) || d.title || 'a reward';
   return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.log': `Done: ${task}`,
-    'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}` }[r.type] + count;
+    'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}`, 'restr.lift': `Lift early: ${(S.restrs.get(d.restrId) || {}).title || 'restriction'}` }[r.type] + count;
 }
 function queuedTitle(jobId) {
   const r = jobId && (db.queue || waiting()).find(q => q.d.jobId === jobId && q.d.taskId);
@@ -769,14 +793,20 @@ function requestCard(r, n) {
   if (value && now !== null && now !== +(d.cost ?? d.points)) body += `<p class="offer">Your list says ${pts(now)}. Check before approving.</p>`;
   if (r.type === 'item.suggest') body += p(d.details) + p('How often: ' + (howOften[d.repeat] || 'One-off'));
   if (r.type === 'job.extend') body += p('Wants until ' + when(d.due));
+  if (r.type === 'restr.lift') {
+    const rr = S.restrs.get(d.restrId);
+    body += p(rr ? `Restriction: ${rr.title}${rr.end ? ` (ends ${when(rr.end)})` : ''}` : '') + (+d.points > 0 ? p(`Offers ${pts(+d.points)} to lift it early.`) : p(`Offers this instead: ${d.alt} (until ${d.altEnd ? when(d.altEnd) : '?'})`));
+  }
   if (earlier) a = '<span class="empty">Decide the earlier request first</span>';
   else if (!ok && r.type === 'job.submit' && L.expired(job0, r.at)) { body += p('Marked done after the deadline.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok && /^buy\.(request|agree)$/.test(r.type) && L.locked(S, r.at)) { body += p('Asked during penalty mode.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
+  else if (!ok && r.type === 'restr.lift') { body += p('The restriction has already ended, or the offer no longer works (for example, not enough points).'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok) { const h = r.type === 'buy.request' && L.held(S, d.rewardId, r.at); body += p(h ? `Asked while this reward was unavailable (until ${when(h.until)}).` : 'This no longer matches your list.'); a = btn('Dismiss', 'reqReject', r.id, 'quiet'); }
   else if (r.type === 'job.submit') a = btn('Grade', 'reqGrade', r.id) + btn('Redo', 'reqRedo', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'job.log') a = btn('Amend and grade', 'reqGrade', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'job.extend') a = btn('Approve', 'reqApprove', r.id) + btn('Change date', 'reqExtend', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'item.suggest') a = btn('Amend and add', 'reqItem', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
+  else if (r.type === 'restr.lift') a = btn('Approve', 'reqApprove', r.id) + btn('Amend', 'reqLift', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
   else a = btn('Approve', 'reqApprove', r.id) + (r.type === 'buy.request' ? btn('Amend', 'reqPrice', r.id, 'quiet') : '') + (r.type === 'job.accept' && d.taskId ? btn('Amend', 'reqPoints', r.id, 'quiet') : '') + btn('Turn down', 'reqReject', r.id, 'quiet');
   const job = S.jobs.get(d.jobId);
   if (job && job.mandatory) body = tag + body;
@@ -821,7 +851,7 @@ function rulebook() {
   const owner = db.role === 'owner';
   const body = themes().map(t => `<section class="theme" data-theme-title="${esc(t.title.toLowerCase())}"><h2>${esc(t.title)}</h2>
     ${owner ? `<div class="actions">${btn('Add item', 'newRule', t.id)}${btn('Rename', 'editTheme', t.id, 'quiet')}${btn('Delete theme', 'delTheme', t.id, 'quiet')}</div>` : ''}
-    ${rulesIn(t.id).map(r => `<article class="rule" data-text="${esc((r.title + ' ' + r.text).toLowerCase())}"><h3>${esc(r.title)}</h3><p class="pre">${esc(r.text)}</p>${owner ? ruleActions(r) : (r.warn ? `<p class="late">Break this and lose ${pts(r.warn)}</p>` : '')}</article>`).join('') || '<p class="empty none">No items yet.</p>'}</section>`).join('');
+    ${rulesIn(t.id).map(r => `<article class="rule" data-text="${esc((r.title + ' ' + r.text).toLowerCase())}"><h3>${esc(r.title)}</h3><p class="pre">${esc(r.text)}</p>${owner ? ruleActions(r) : (r.warn ? `<p class="late">Break this and lose ${pts(r.warn)}</p>` : r.warnR ? '<p class="late">Break this and a restriction may apply</p>' : '')}</article>`).join('') || '<p class="empty none">No items yet.</p>'}</section>`).join('');
   return `<h2 class="title">Worker Rulebook</h2>
     ${searchBox('rules')}
     ${owner ? `<div class="stack">${btn('New theme', 'newTheme')}</div>` : ''}
@@ -863,12 +893,12 @@ function ruleForm(themeId, id) {
     { name: 'themeId', label: 'Theme', type: 'select', value: r.themeId, options: themes().map(t => [t.id, t.title]) },
     { name: 'title', label: 'Title', value: r.title, required: true },
     { name: 'text', label: 'Rules and requirements (up to 5,000 characters)', type: 'textarea', value: r.text, required: true },
-    { name: 'fineId', label: 'Penalty if broken (optional, only you see this)', type: 'select', value: ruleFine(r) ? r.fineId : '', options: [['', 'None'], ...fines().map(f => [f.id, `${f.title} (\u2212${pts(f.points)})`])] },
+    { name: 'fineId', label: 'Penalty if broken (optional, only you see this)', type: 'select', value: ruleFine(r) ? r.fineId : '', options: [['', 'None'], ...fines().map(f => [f.id, f.restrId ? `${f.title} (restriction)` : `${f.title} (\u2212${pts(f.points)})`])] },
     ...(fines().length ? [] : [{ type: 'note', label: 'To choose one, first add it on the Penalties tab.' }])
   ], f => {
     if (!f.title.trim() || !f.text.trim()) return false;
     if (f.text.length > 5000) { alert('That is over 5,000 characters. Split it into two items.'); return false; }
-    emit('rule.save', { id: id || uid(), themeId: f.themeId, title: f.title.trim(), text: f.text.trim(), fineId: f.fineId, warn: ruleFine({ fineId: f.fineId })?.points || 0 });
+    emit('rule.save', { id: id || uid(), themeId: f.themeId, title: f.title.trim(), text: f.text.trim(), fineId: f.fineId, warn: ruleFine({ fineId: f.fineId })?.points || 0, warnR: !!ruleFine({ fineId: f.fineId })?.restrId });
   });
 }
 
@@ -876,18 +906,23 @@ function ruleForm(themeId, id) {
 const ruleFine = r => { const f = r && S.fines.get(r.fineId); return f && !f.deleted ? f : null; };
 function ruleActions(r) {
   const f = ruleFine(r);
-  return `${f ? `<p class="due">If broken: ${esc(f.title)} (\u2212${pts(f.points)})</p>` : ''}<div class="actions">${f ? btn('Apply penalty', 'breach', r.id) : ''}${btn('Edit', 'editRule', r.id, 'quiet')}${btn('Delete', 'delRule', r.id, 'quiet')}</div>`;
+  return `${f ? `<p class="due">If broken: ${esc(f.title)} (${f.restrId ? 'restriction' : `\u2212${pts(f.points)}`})</p>` : ''}<div class="actions">${f ? btn('Apply penalty', 'breach', r.id) : ''}${btn('Edit', 'editRule', r.id, 'quiet')}${btn('Delete', 'delRule', r.id, 'quiet')}</div>`;
 }
 /* The worker is told only the number of points. Bring it up to date before sharing,
    in case the linked penalty has since been changed or deleted. */
 function syncWarnings() {
   for (const r of [...S.rules.values()].filter(x => !x.deleted)) {
-    const warn = ruleFine(r)?.points || 0;
-    if (r.warn !== warn) emit('rule.save', { id: r.id, themeId: r.themeId, title: r.title, text: r.text, fineId: r.fineId, warn });
+    const warn = ruleFine(r)?.points || 0, warnR = !!ruleFine(r)?.restrId;
+    if (r.warn !== warn || !!r.warnR !== warnR) emit('rule.save', { id: r.id, themeId: r.themeId, title: r.title, text: r.text, fineId: r.fineId, warn, warnR });
   }
 }
 /* Take a penalty off the worker's points, after a confirming form. */
 function applyPenalty(x, rule) {
+  if (x.restrId) {
+    const tpl = S.restrList.get(x.restrId);
+    if (!tpl || tpl.deleted) return alert('The restriction for this penalty has been deleted. Edit the penalty to choose another.');
+    return startRestriction(tpl, { rule, penalty: x });
+  }
   form(`Apply: ${x.title}`, [
     { type: 'note', label: `${rule ? `Rule broken: ${rule.title}. ` : ''}${pts(x.points)} will be deducted from ${S.workerName}. Balance now: ${S.balance}.` },
     { name: 'note', label: 'Note (optional, the worker will see it)' }
@@ -929,10 +964,140 @@ function bonusForm(id) {
   });
 }
 
+/* ---------- restrictions ---------- */
+const restrList = () => [...S.restrList.values()].filter(x => !x.deleted);
+const restrs = status => [...S.restrs.values()].filter(r => L.restrStatus(r, new Date()) === status).sort((a, b) => a.start.localeCompare(b.start));
+const left = until => {
+  let s = Math.max(0, Math.floor((new Date(until) - Date.now()) / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); s %= 60;
+  return d ? `${d} d ${h} h ${m} min` : h ? `${h} h ${m} min ${String(s).padStart(2, '0')} s` : `${m} min ${String(s).padStart(2, '0')} s`;
+};
+const localInput = iso => { if (!iso) return ''; const d = new Date(iso), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+const remaining = r => r.end ? `<p class="due"><b class="count" data-until="${esc(r.end)}">${left(r.end)}</b> left (until ${esc(when(r.end))})</p>` : '<p class="due">No end time: it lasts until the owner lifts it.</p>';
+function restrCard(r) {
+  const owner = db.role === 'owner', st = L.restrStatus(r, new Date());
+  let body = p(r.details), a = '', cls = '', badge = '';
+  if (st === 'active') {
+    body += remaining(r) + `<small>Started ${when(r.start)}</small>`;
+    if (owner) a = btn('Edit', 'editRestr', r.id, 'quiet') + btn('End now', 'endRestr', r.id);
+    else {
+      cls = 'mandatory';
+      body = '<span class="tag">RESTRICTION</span>' + body;
+      if (r.waiting && r.lift) body += p(`You have asked the owner to lift this early (${r.lift.points ? pts(r.lift.points) : `offering: ${r.lift.alt}`}). Waiting for the owner.`);
+      else {
+        if (r.denied) body += `<p class="late">The owner turned down your request to lift this early${r.denied.reason ? ': ' + esc(r.denied.reason) : '.'}</p>`;
+        a = btn('Ask to lift early', 'liftAsk', r.id, 'quiet');
+      }
+    }
+  } else if (st === 'upcoming') {
+    body += `<p class="due">Starts ${esc(when(r.start))}${r.end ? `, ends ${esc(when(r.end))}` : ', no end time'}.</p><small>Only you can see this until it starts.</small>`;
+    a = btn('Edit', 'editRestr', r.id, 'quiet') + btn('Cancel it', 'endRestr', r.id, 'quiet');
+    badge = 'Scheduled';
+  } else body += `<small>${r.lifted ? 'Lifted early' : 'Ended'} · ${when(r.endedAt && new Date(r.endedAt) < new Date(r.end || 8.64e15) ? r.endedAt : r.end)}</small>`;
+  return card(r.title, badge, body, a, cls);
+}
+function restrictionsScreen() {
+  const ended = restrs('ended').reverse().slice(0, 5);
+  const cardOf = x => card(x.title, x.hours ? `${x.hours} h` : 'Until lifted', p(x.details), btn('Start', 'startRestr', x.id) + btn('Edit', 'editRestrTpl', x.id, 'quiet') + btn('Delete', 'delRestrTpl', x.id, 'quiet'));
+  return `<div class="stack">${btn('One-off restriction', 'oneOffRestr')}${btn('New saved restriction', 'newRestrTpl', '', 'quiet')}</div>` +
+    section('Active now', restrs('active').map(restrCard), 'None active.') +
+    section('Scheduled (only you can see these)', restrs('upcoming').map(restrCard), 'None scheduled.') +
+    grouped('Saved restrictions', restrList(), cardOf, 'Save the restrictions you use often, such as "No phone this evening". Link one to a penalty on the Penalties tab.', 'restrictions') +
+    (ended.length ? section('Recently ended', ended.map(restrCard), '') : '') +
+    `<p class="empty">A restriction takes no points. ${esc(S.workerName)} sees it once it has started, with the time left, and cannot dismiss it. They can ask you to lift it early, offering points or something else instead. Send an update after starting or ending one.</p>`;
+}
+function workerRestrictions() {
+  return section('Restrictions', restrs('active').map(restrCard), 'No restrictions right now.') +
+    '<p class="empty">Restrictions are set by the owner and end by themselves, or when the owner lifts them. If you would like one lifted early, ask the owner and offer points or something else instead.</p>';
+}
+function restrTplForm(id) {
+  const x = S.restrList.get(id) || {};
+  form(id ? 'Edit saved restriction' : 'New saved restriction', [
+    { name: 'title', label: 'Restriction', value: x.title, required: true },
+    { name: 'details', label: 'What the worker must do or not do', type: 'textarea', value: x.details },
+    { name: 'hours', label: 'Usually lasts (whole hours, 0 = until you lift it)', type: 'number', value: x.hours || 0 },
+    ...groupFields(restrList(), x.group)
+  ], f => {
+    const h = Number(f.hours || 0);
+    if (!f.title.trim() || !Number.isInteger(h) || h < 0) { alert('Enter a name and a whole number of hours, 0 or more.'); return false; }
+    emit('restr.save', { id: id || uid(), title: f.title.trim(), details: f.details.trim(), hours: h, group: pickGroup(f, restrList()) });
+  });
+}
+/* Start a restriction now or later: from the saved list, from a penalty, or as a one-off. */
+function startRestriction(tpl, ctx = {}) {
+  form(ctx.oneOff ? 'One-off restriction' : `Start: ${tpl.title}`, [
+    ...(ctx.oneOff ? [{ name: 'title', label: 'Restriction', required: true }, { name: 'details', label: 'What the worker must do or not do', type: 'textarea' }] : []),
+    { type: 'note', label: ctx.penalty ? `${ctx.rule ? `Rule broken: ${ctx.rule.title}. ` : ''}No points are deducted. ${S.workerName} sees the restriction and the time left.` : `${S.workerName} sees it once it has started, with the time left. Scheduled ones stay hidden from them until then.` },
+    { name: 'start', label: 'Starts at (leave blank to start now)', type: 'datetime-local' },
+    { name: 'hours', label: 'Lasts for (whole hours, 0 = until you lift it)', type: 'number', value: tpl.hours || 0 },
+    { name: 'end', label: 'Or ends at (optional, replaces the hours)', type: 'datetime-local' },
+    { name: 'note', label: 'Note (optional, the worker will see it)' }
+  ], f => {
+    const title = ctx.oneOff ? f.title.trim() : tpl.title, hours = Number(f.hours || 0);
+    if (!title) { alert('Enter a name for the restriction.'); return false; }
+    if (!Number.isInteger(hours) || hours < 0) { alert('Enter a whole number of hours, 0 or more.'); return false; }
+    if (f.start && new Date(f.start) < new Date(Date.now() - 60000)) { alert('That start time has passed. Leave it blank to start now.'); return false; }
+    const start = f.start ? new Date(f.start) : new Date();
+    let end = '';
+    if (f.end) { end = new Date(f.end); if (!(end > start)) { alert('The end time must be after it starts.'); return false; } }
+    else if (hours > 0) end = new Date(+start + hours * 3600000);
+    emit('restr.set', { id: uid(), title, details: [ctx.oneOff ? f.details.trim() : tpl.details, f.note.trim()].filter(Boolean).join('\n\n'), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: !!ctx.oneOff });
+  }, 'Start');
+}
+function editRestriction(id) {
+  const r = S.restrs.get(id), up = L.restrStatus(r, new Date()) === 'upcoming';
+  form(`Edit: ${r.title}`, [
+    { name: 'title', label: 'Restriction', value: r.title, required: true },
+    { name: 'details', label: 'What the worker must do or not do', type: 'textarea', value: r.details },
+    ...(up ? [{ name: 'start', label: 'Starts at', type: 'datetime-local', value: localInput(r.start), required: true }] : [{ type: 'note', label: `Started ${when(r.start)}.` }]),
+    { name: 'end', label: 'Ends at (leave blank for no end time)', type: 'datetime-local', value: localInput(r.end) }
+  ], f => {
+    const start = up ? new Date(f.start) : new Date(r.start), end = f.end ? new Date(f.end) : '';
+    if (!f.title.trim()) { alert('Enter a name.'); return false; }
+    if (up && !(start > new Date(Date.now() - 60000))) { alert('The start time must be in the future.'); return false; }
+    if (end && !(end > (up ? start : new Date()))) { alert('The end time must be in the future, after it starts.'); return false; }
+    emit('restr.set', { id, title: f.title.trim(), details: f.details.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: r.oneOff, replaces: r.replaces });
+  });
+}
+/* The worker asks for a restriction to be lifted early, offering points or an alternative. */
+const liftFields = (v = {}) => [
+  { name: 'how', label: 'Offer', type: 'select', value: v.alt ? 'alt' : 'points', options: [['points', 'Points'], ['alt', 'A different restriction instead']] },
+  { name: 'points', label: 'Points to offer', type: 'number', value: v.points || '' },
+  { name: 'alt', label: 'Restriction offered instead', type: 'textarea', value: v.alt || '' },
+  { name: 'altEnd', label: 'The restriction offered instead ends at', type: 'datetime-local', value: localInput(v.altEnd) }
+];
+const liftPatch = f => f.how === 'points'
+  ? { points: Number(f.points || 0), alt: '', altEnd: '' }
+  : { points: 0, alt: f.alt.trim(), altEnd: f.altEnd ? new Date(f.altEnd).toISOString() : '' };
+function liftAsk(id) {
+  const r = S.restrs.get(id);
+  form(`Ask to lift early: ${r.title}`, [
+    { type: 'note', label: `Offer points (you have ${S.balance - (S.reserved || 0)} available) or something else instead. The owner decides, and may change your offer.` },
+    ...liftFields(), { name: 'note', label: 'Message (optional)', type: 'textarea' }
+  ], f => {
+    const d = { restrId: id, liftId: uid(), ...liftPatch(f), note: f.note };
+    if (!L.can(S, { id: 'x', type: 'restr.lift', at: new Date().toISOString(), d })) { alert(f.how === 'points' ? 'Enter a whole number of points, 1 or more, that you have available.' : 'Describe the restriction you offer, and give an end time in the future.'); return false; }
+    ask('restr.lift', d);
+  }, 'Ask');
+}
+function reqLift(id) {
+  const r = queued(id);
+  form('Amend and approve', [{ type: 'note', label: `Lifting early: ${(S.restrs.get(r.d.restrId) || {}).title || ''}. You can change what is offered before approving.` }, ...liftFields(r.d)], f => {
+    const patch = liftPatch(f);
+    if (!L.can(S, { ...r, d: { ...r.d, ...patch } })) { alert('That offer does not work: check the points (not more than the balance), or the text and a future end time.'); return false; }
+    decide(r, true, { d: patch });
+  }, 'Approve');
+}
+/* Owner: a scheduled restriction that has now started is shared with the worker, so record it as a change. */
+function releaseDue() {
+  if (!db || db.role !== 'owner' || !S) return;
+  for (const r of [...S.restrs.values()]) if (!r.released && L.restrStatus(r, new Date()) === 'active') emit('restr.go', { id: r.id });
+}
+
 /* ---------- penalties (owner only) ---------- */
 const fines = () => [...S.fines.values()].filter(f => !f.deleted);
 function penaltiesScreen() {
-  const cardOf = f => card(f.title, `\u2212${pts(f.points)}`, '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
+  const cardOf = f => card(f.title, f.restrId ? 'Restriction' : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${esc((S.restrList.get(f.restrId) || {}).title || 'a deleted restriction')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
   const on = L.locked(S, new Date());
   const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards.`) : ''}
     <button type="button" role="switch" aria-checked="${!!on}" class="switch" data-act="penaltyMode" data-id=""><span>Penalty mode</span><b>${on ? 'On' : 'Off'}</b></button>
@@ -945,12 +1110,16 @@ function fineForm(id) {
   const x = S.fines.get(id) || {};
   form(id ? 'Edit penalty' : 'New penalty', [
     { name: 'title', label: 'Penalty', value: x.title, required: true },
-    { name: 'points', label: 'Points to deduct', type: 'number', value: x.points, required: true },
+    { name: 'kind', label: 'What happens', type: 'select', value: x.restrId ? 'restriction' : 'points', options: [['points', 'Deduct points'], ['restriction', 'Apply a restriction (no points taken)']] },
+    { name: 'points', label: 'Points to deduct (if deducting points)', type: 'number', value: x.points },
+    { name: 'restrId', label: 'Restriction to apply (if applying one)', type: 'select', value: x.restrId || '', options: [['', 'None saved yet'], ...restrList().map(r => [r.id, r.title])] },
     ...groupFields(fines(), x.group)
   ], f => {
-    const n = Number(f.points);
-    if (!f.title.trim() || !Number.isInteger(n) || n < 1) { alert('Enter a name and a whole number of 1 or more.'); return false; }
-    emit('fine.save', { id: id || uid(), title: f.title.trim(), points: n, group: pickGroup(f, fines()) });
+    const n = Number(f.points || 0), rs = f.kind === 'restriction';
+    if (!f.title.trim()) { alert('Enter a name.'); return false; }
+    if (rs && !restrList().some(r => r.id === f.restrId)) { alert('Choose a saved restriction. You can add one on the Restrictions tab.'); return false; }
+    if (!rs && (!Number.isInteger(n) || n < 1)) { alert('Enter a whole number of points, 1 or more.'); return false; }
+    emit('fine.save', { id: id || uid(), title: f.title.trim(), points: rs ? 0 : n, restrId: rs ? f.restrId : '', group: pickGroup(f, fines()) });
   });
 }
 
@@ -973,6 +1142,7 @@ const screens = {
     Rewards: () => `<div class="stack">${btn('New reward', 'newReward')}</div>` + grouped('Reward list', items('reward'), itemCard, 'Add your first reward.', 'rewards') + bonusSection(),
     Rules: rulebook,
     Penalties: penaltiesScreen,
+    Restrictions: restrictionsScreen,
     Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + section('History', history(), 'No points yet.'),
     Sync: syncScreen
   },
@@ -981,6 +1151,7 @@ const screens = {
     'To do': () => `<div class="stack">${btn('Log something I did', 'log')}</div>` + section('Mandatory', urgent(jobs(...OPEN).filter(j => j.mandatory)).map(jobCard), 'Nothing mandatory.') + section('Requests for you', urgent(jobs('offered').filter(j => !j.mandatory)).map(jobCard), 'No new requests.') + section('In progress', urgent(jobs('accepted', 'redo').filter(j => !j.mandatory)).map(jobCard), 'Nothing on the go.') + section('Awaiting grade', jobs('submitted').map(jobCard), 'Nothing waiting.') + section('Recently closed', jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), 'Nothing yet.') + section('Turned down', refused(), 'Nothing.'),
     Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + grouped('Available tasks', items('task'), itemCard, 'No tasks yet.', 'tasks'),
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (L.locked(S, new Date()) ? banner(`Rewards are unavailable until ${when(L.locked(S, new Date()).until)}.`) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
+    Restrictions: workerRestrictions,
     Points: () => section('History', history(), 'No points yet.'),
     Sync: syncScreen
   }
@@ -998,6 +1169,7 @@ function render() {
     return;
   }
   S = db.role === 'owner' ? L.build(db.events, db.queue) : L.preview(db.events, waiting());
+  restrSig = sigNow();
   if (currentPin() && !unlocked) {
     const owner = db.role === 'owner';
     $('header').innerHTML = '<h1>Task Track</h1>';
@@ -1010,18 +1182,34 @@ function render() {
   const views = screens[db.role];
   if (!views[tab]) tab = Object.keys(views)[0];
   $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `Owner · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}`;
-  $('main').innerHTML = views[tab]();
+  const live = restrs('active').length;
+  $('main').innerHTML = (db.role === 'worker' && live && tab !== 'Restrictions' ? banner(`${live} restriction${live === 1 ? '' : 's'} active. See the Restrictions tab.`) : '') + views[tab]();
   filterRules();
   const n = unsent();
   const must = jobs(...OPEN).filter(j => j.mandatory).length;
   const fines = db.role === 'owner' ? penaltiesDue().length + db.queue.length : 0; // things waiting in the Inbox
-  $('nav').innerHTML = Object.keys(views).map(k => `<button type="button" data-act="tab" data-id="${k}" class="${k === tab ? 'on' : ''}">${k}${k === 'Sync' && n ? `<i>${n}</i>` : ''}${k === 'To do' && must ? `<i>${must}</i>` : ''}${k === 'Rewards' && news().length ? `<i>${news().length}</i>` : ''}${k === 'Inbox' && fines ? `<i>${fines}</i>` : ''}</button>`).join('');
+  const navEl = $('nav'), keepLeft = navEl.scrollLeft;
+  navEl.innerHTML = Object.keys(views).map(k => `<button type="button" data-act="tab" data-id="${k}" class="${k === tab ? 'on' : ''}">${k}${k === 'Sync' && n ? `<i>${n}</i>` : ''}${k === 'To do' && must ? `<i>${must}</i>` : ''}${k === 'Restrictions' && live ? `<i>${live}</i>` : ''}${k === 'Rewards' && news().length ? `<i>${news().length}</i>` : ''}${k === 'Inbox' && fines ? `<i>${fines}</i>` : ''}</button>`).join('');
+  // many tabs: the row scrolls sideways; keep its position and make sure the open tab is in view
+  navEl.scrollLeft = keepLeft;
+  const on = navEl.querySelector('.on');
+  if (on && on.offsetLeft < navEl.scrollLeft) navEl.scrollLeft = on.offsetLeft - 8;
+  else if (on && on.offsetLeft + on.offsetWidth > navEl.scrollLeft + navEl.clientWidth) navEl.scrollLeft = on.offsetLeft + on.offsetWidth - navEl.clientWidth + 8;
 }
 
 document.addEventListener('input', e => { if (e.target.id === 'find') { queries[tab] = e.target.value; filterRules(); } });
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset.id); });
 /* Once the PIN is entered the app stays unlocked until it has been idle for 5 minutes.
    Leaving the app counts as idle time, so coming back after 5 minutes asks for the PIN again. */
+/* Countdowns tick every second; a screen refresh happens when a restriction starts or ends. */
+let restrSig = '';
+const sigNow = () => (db && S ? [...S.restrs.values()].map(r => r.id + L.restrStatus(r, new Date())).join() : '');
+setInterval(() => {
+  if (!db || !S) return;
+  document.querySelectorAll('[data-until]').forEach(el => { el.textContent = left(el.dataset.until); });
+  releaseDue();
+  if (sigNow() !== restrSig && !$('#dlg').open && !document.hidden) render();
+}, 1000);
 const IDLE_MS = 5 * 60 * 1000;
 let lastActive = Date.now();
 function lockIfIdle() {
