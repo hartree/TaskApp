@@ -83,6 +83,13 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 - When adding or editing a rule, you can link one of your penalties to it.
 - **Apply penalty** on the rule deducts it after you confirm. The worker sees only "Break this and lose N points" on that rule, not your penalty list. It updates when you next send an update.
 
+## Timers on tasks and rewards
+- When adding or editing a task or reward you can set a **Duration in minutes** (0 = no timer) and who starts it.
+- **The worker chooses:** after they take a task, or once a reward purchase is approved, they tap **Start N min timer**. It cannot be stopped. Their phone counts down at once. Your phone records the start by itself, with no further approval, the next time you import their file (or by the server), and counts down from the time they pressed it.
+- **Fixed time:** the timer starts by itself at the time of day you set, on the day the task is taken or the reward approved. If that time has already passed, it starts straight away. The worker cannot start or stop it.
+- **Countdown:** it shows on the card on both phones, and running or scheduled timers are listed under **Timers** at the top of your Inbox. A timer is a countdown only: the task can still be marked done at any time, and the reward is not taken away when it ends.
+- One-off tasks and the worker's suggestions have no timer.
+
 ## Restrictions
 A restriction takes no points. It asks the worker to do, or not do, something for a while (for example "No phone this evening").
 - **Owner:** the **Restrictions** tab holds your saved list (with groups and search). **Start** one now or later, or use **One-off restriction** for one you do not want to keep. Set how long it lasts in hours, an end time, or neither (it then lasts until you end it). **Edit** or **End now** at any time.

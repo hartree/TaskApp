@@ -233,9 +233,13 @@ function apply(m, k, mode) {
     const seen = new Set([...S.decided, ...db.queue.map(q => q.id)]);
     const fresh = m.requests.filter(r => L.validRequest(r) && !seen.has(r.id)).map(r => ({ id: r.id, at: r.at, type: r.type, d: r.d }));
     db.queue.push(...fresh);
+    // The owner let the worker choose when to start these timers, so recording them needs no further approval.
+    S = L.build(db.events, db.queue);
+    for (const r of fresh) if (r.type === 'item.start' && queued(r.id) && L.can(S, r)) decide(r, true);
+    const rest = fresh.filter(r => queued(r.id)).length;
     if (!secret) keep(k);
-    save(); if (!autoSync) tab = 'Inbox'; render();
-    return alert(fresh.length ? `${fresh.length} request${fresh.length === 1 ? '' : 's'} waiting for your approval.` : 'No new requests.');
+    save(); if (!autoSync && rest) tab = 'Inbox'; render();
+    return alert(rest ? `${rest} request${rest === 1 ? '' : 's'} waiting for your approval.` : fresh.length ? 'Timers started by the worker have been recorded.' : 'No new requests.');
   }
   if (m.role !== 'owner' || !list(m.events, L.validEvent)) return bad();
   if (db) {
@@ -338,8 +342,17 @@ function itemForm(kind, id, preset, after) {
     { name: 'details', label: task ? 'What does "done properly" look like?' : 'Details', type: 'textarea', value: i.details },
     { name: 'points', label: task ? 'Points earned' : 'Points cost', type: 'number', value: i.points, required: true },
     { name: 'repeat', label: 'How often', type: 'select', value: i.repeat || 'once', options: repeatOptions(kind) },
+    { name: 'minutes', label: 'Duration in minutes (optional, 0 = no timer)', type: 'number', value: i.minutes || 0 },
+    { name: 'mode', label: 'When does the timer start?', type: 'select', value: i.mode || 'worker', options: [['worker', `${S.workerName} chooses when to start it`], ['fixed', 'At a fixed time of day']] },
+    { name: 'fixedAt', label: 'Fixed start time (only if fixed)', type: 'time', value: i.fixedAt || '' },
     ...groupFields(items(kind), i.group)
-  ], f => { if (after) after(); emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat: f.repeat, group: pickGroup(f, items(kind)) }); });
+  ], f => {
+    const m = Number(f.minutes || 0);
+    if (!Number.isInteger(m) || m < 0 || m > 10080) { alert('Enter a whole number of minutes, from 0 to 10,080.'); return false; }
+    if (m > 0 && f.mode === 'fixed' && !f.fixedAt) { alert('Choose the fixed start time, or let the worker choose.'); return false; }
+    if (after) after();
+    emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat: f.repeat, minutes: m, mode: f.mode, fixedAt: m > 0 && f.mode === 'fixed' ? f.fixedAt : '', group: pickGroup(f, items(kind)) });
+  });
 }
 function gradeForm(j, done, editTitle) {
   const marks = [100, 90, 75, 50, 25, 0].map(n => [n, n + '%']);
@@ -452,6 +465,10 @@ const acts = {
   editRestr: id => editRestriction(id),
   endRestr: id => { const r = S.restrs.get(id), up = L.restrStatus(r, new Date()) === 'upcoming'; if (confirm(up ? `Cancel the scheduled restriction "${r.title}"?` : `End "${r.title}" now?`)) emit('restr.end', { id }); },
   liftAsk: id => liftAsk(id),
+  startTimer: id => {
+    const x = S.jobs.get(id) || S.buys.get(id);
+    if (confirm(`Start the ${x.minutes} minute timer for "${x.title}" now? It cannot be stopped once it is running.`)) ask('item.start', S.jobs.has(id) ? { jobId: id } : { buyId: id });
+  },
   reqLift: id => reqLift(id),
   delFine: id => { const x = S.fines.get(id); if (confirm(`Delete "${x.title}" from the list? Past deductions are kept.`)) emit('fine.save', { ...x, deleted: true }); },
   applyFine: id => applyPenalty(S.fines.get(id)),
@@ -744,8 +761,19 @@ function itemCard(i) {
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Accept task', 'take', i.id);
   else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` : btn('Ask to buy', 'buy', i.id); }
-  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>`, actions);
+  const length = i.minutes ? `<small>Timer: ${i.minutes} min, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
+  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>` + length, actions);
 }
+/* A countdown for a task or reward with a duration. Both phones count down from the same start time. */
+function timerLine(x) {
+  if (!x.minutes) return '';
+  const st = L.timerStatus(x, new Date()), end = L.timerEnd(x);
+  if (st === 'running') return `<p class="due"><b class="count" data-until="${end.toISOString()}">${left(end)}</b> left on the ${x.minutes} min timer</p>`;
+  if (st === 'scheduled') return `<p class="due">${x.minutes} min timer starts ${esc(when(x.timer.start))}</p>`;
+  if (st === 'ended') return `<small>${x.minutes} min timer finished ${esc(when(end))}</small>`;
+  return `<small>${x.minutes} min timer: ${x.mode === 'fixed' ? `starts at ${esc(x.fixedAt)} on the day` : 'not started yet'}</small>`;
+}
+const canStart = x => x.minutes > 0 && x.mode === 'worker' && !x.timer;
 function jobCard(j) {
   const owner = db.role === 'owner';
   const label = { offered: 'Requested', accepted: 'In progress', redo: 'Redo', submitted: 'Awaiting grade', done: 'Graded', rejected: 'Rejected', declined: 'Declined', dropped: 'Given up', withdrawn: 'Withdrawn', failed: 'Failed' }[j.status];
@@ -754,10 +782,10 @@ function jobCard(j) {
   else if (owner && OPEN.includes(j.status)) a = btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
   else if (!owner && j.status === 'offered') a = btn('Accept', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
   else if (!owner && L.expired(j, new Date())) a = j.extension ? `<span class="empty">Extension to ${esc(when(j.extension))} requested</span>` : btn('Request extension', 'extend', j.id) + btn('Mark as failed', 'fail', j.id, 'quiet');
-  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
+  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + (canStart(j) ? btn(`Start ${j.minutes} min timer`, 'startTimer', j.id) : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
   if (owner && j.status === 'failed' && !j.penaltyDue && !j.resent) a = btn('Send again', 'resend', j.id, 'quiet');
   const value = j.status === 'done' ? `+${pts(j.award)}` : (j.points ? pts(j.points) : 'To be valued');
-  return card(j.title, value, (j.mandatory ? tag : '') + `<small>${label}${j.waiting ? ' (waiting for owner)' : ''} · ${nice(j.at)}</small>` + dueLine(j, j.sentAt) + p(j.note) + (j.feedback ? p('Feedback: ' + j.feedback) : ''), a, j.mandatory && !['done', 'rejected', 'withdrawn', 'failed'].includes(j.status) ? 'mandatory' : '');
+  return card(j.title, value, (j.mandatory ? tag : '') + `<small>${label}${j.waiting ? ' (waiting for owner)' : ''} · ${nice(j.at)}</small>` + dueLine(j, j.sentAt) + (['offered', 'accepted', 'redo', 'submitted'].includes(j.status) ? timerLine(j) : '') + p(j.note) + (j.feedback ? p('Feedback: ' + j.feedback) : ''), a, j.mandatory && !['done', 'rejected', 'withdrawn', 'failed'].includes(j.status) ? 'mandatory' : '');
 }
 function buyCard(b) {
   const owner = db.role === 'owner';
@@ -766,7 +794,8 @@ function buyCard(b) {
   if (owner && b.status === 'pending') a = btn('Approve', 'approve', b.id) + btn('Change price', 'counter', b.id, 'quiet') + btn('Decline', 'declineBuy', b.id, 'quiet');
   else if (!owner && b.status === 'countered' && !b.agreeing) a = (L.locked(S, new Date()) ? '' : btn('Accept price', 'agree', b.id)) + btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && b.status === 'pending') a = btn('Cancel', 'cancelBuy', b.id, 'quiet');
-  return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for owner)' : ''} · ${nice(b.at)}</small>` + p(b.reason), a);
+  else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${b.minutes} min timer`, 'startTimer', b.id);
+  return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for owner)' : ''} · ${nice(b.at)}</small>` + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
 }
 const history = () => S.ledger.slice().reverse().map(l => card(l.reason, (l.amount > 0 ? '+' : '') + l.amount, `<small>${nice(l.at)} · balance ${l.balance}</small>`));
 
@@ -776,7 +805,7 @@ function describe(r) {
   const task = (item && item.title) || (job && job.title) || d.title || queuedTitle(d.jobId) || 'a task';
   const reward = (buy && buy.title) || d.title || 'a reward';
   return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.log': `Done: ${task}`,
-    'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}`, 'restr.lift': `Lift early: ${(S.restrs.get(d.restrId) || {}).title || 'restriction'}` }[r.type] + count;
+    'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}`, 'item.start': `Start timer: ${(S.jobs.get(d.jobId) || S.buys.get(d.buyId) || {}).title || 'item'}`, 'restr.lift': `Lift early: ${(S.restrs.get(d.restrId) || {}).title || 'restriction'}` }[r.type] + count;
 }
 function queuedTitle(jobId) {
   const r = jobId && (db.queue || waiting()).find(q => q.d.jobId === jobId && q.d.taskId);
@@ -1137,7 +1166,7 @@ function syncScreen() {
 }
 const screens = {
   owner: {
-    Inbox: () => (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To grade', jobs('submitted').map(jobCard), 'Nothing to grade.') + section('Purchases', buys('pending').map(buyCard), 'None.') + section('Waiting on the worker', [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
+    Inbox: () => ((t => (t.length ? section('Timers', t.map(x => (S.jobs.has(x.id) ? jobCard(x) : buyCard(x))), '') : ''))([...S.jobs.values(), ...S.buys.values()].filter(x => ['running', 'scheduled'].includes(L.timerStatus(x, new Date()))))) + (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To grade', jobs('submitted').map(jobCard), 'Nothing to grade.') + section('Purchases', buys('pending').map(buyCard), 'None.') + section('Waiting on the worker', [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
     Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('New task', 'newTask', '', 'quiet')}</div>` + grouped('Task list', items('task'), itemCard, 'Add your first task.', 'tasks'),
     Rewards: () => `<div class="stack">${btn('New reward', 'newReward')}</div>` + grouped('Reward list', items('reward'), itemCard, 'Add your first reward.', 'rewards') + bonusSection(),
     Rules: rulebook,
@@ -1203,7 +1232,7 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-act]
    Leaving the app counts as idle time, so coming back after 5 minutes asks for the PIN again. */
 /* Countdowns tick every second; a screen refresh happens when a restriction starts or ends. */
 let restrSig = '';
-const sigNow = () => (db && S ? [...S.restrs.values()].map(r => r.id + L.restrStatus(r, new Date())).join() : '');
+const sigNow = () => (db && S ? [...S.restrs.values()].map(r => r.id + L.restrStatus(r, new Date())).join() + [...S.jobs.values(), ...S.buys.values()].filter(x => x.minutes).map(x => x.id + L.timerStatus(x, new Date())).join() : '');
 setInterval(() => {
   if (!db || !S) return;
   document.querySelectorAll('[data-until]').forEach(el => { el.textContent = left(el.dataset.until); });
