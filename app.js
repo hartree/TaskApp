@@ -7,11 +7,11 @@ const today = () => L.day(new Date());
 const nice = s => new Date(s.length === 10 ? s + 'T12:00' : s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const pts = n => `${n} pt${Math.abs(n) === 1 ? '' : 's'}`;
 
-let db = null, S = null, tab = null, unlocked = false;
+let db = null, S = null, tab = null, unlocked = false, autoSync = false;
 try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) { db = null; }
 
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  try { localStorage.setItem(KEY, JSON.stringify(db)); if (typeof syncSoon === 'function') syncSoon(); }
   catch (e) { alert('Could not save on this phone. Check free storage, and that you are not in Private Browsing.'); }
 }
 const stamp = (type, d) => ({ id: uid(), at: new Date().toISOString(), type, d });
@@ -47,7 +47,7 @@ function form(title, fields, onOk, okLabel = 'Save') {
   const dlg = $('#dlg');
   dlg.innerHTML = `<form><h2>${esc(title)}</h2>${fields.map(f => {
     const v = f.value == null ? '' : f.value;
-    if (f.type === 'note') return p(f.label);
+    if (f.type === 'note') return f.pre ? `<p class="pre">${esc(f.label)}</p>` : p(f.label);
     if (f.type === 'select') return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map(([val, l]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
     if (f.type === 'textarea') return `<label>${esc(f.label)}<textarea name="${f.name}" rows="3"${f.required ? ' required' : ''}>${esc(v)}</textarea></label>`;
     if (f.type === 'password') return `<div class="pw"><label>${esc(f.label)}<input name="${f.name}" type="password"${f.digits ? ' inputmode="numeric" pattern="[0-9]*"' : ''} maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false"${f.required ? ' required' : ''}></label><button type="button" class="quiet" data-reveal="${f.name}" aria-pressed="false">Show</button></div>`;
@@ -205,7 +205,7 @@ function loadOwner(m, k, sharedText) {
   if (!samePin) unlocked = false;
   db.savedMark = mark();
   keep(k, 'owner'); save(); tab = null; render();
-  unlockBox(sharedText, secret, 'Now enter the shared passphrase', (_, sk) => { if (!secret || secret.salt !== sk.salt) keep(sk); alert('This device now matches the owner file.'); });
+  return unlockBox(sharedText, secret, 'Now enter the shared passphrase', (_, sk) => { if (!secret || secret.salt !== sk.salt) keep(sk); alert('This device now matches the owner file.'); if (typeof noteLoaded === 'function') noteLoaded(); });
 }
 function apply(m, k, mode) {
   const bad = () => alert('That is not the right kind of Task Track file.');
@@ -227,7 +227,7 @@ function apply(m, k, mode) {
     const fresh = m.requests.filter(r => L.validRequest(r) && !seen.has(r.id)).map(r => ({ id: r.id, at: r.at, type: r.type, d: r.d }));
     db.queue.push(...fresh);
     if (!secret) keep(k);
-    save(); tab = 'Inbox'; render();
+    save(); if (!autoSync) tab = 'Inbox'; render();
     return alert(fresh.length ? `${fresh.length} request${fresh.length === 1 ? '' : 's'} waiting for your approval.` : 'No new requests.');
   }
   if (m.role !== 'owner' || !list(m.events, L.validEvent)) return bad();
@@ -246,6 +246,7 @@ function apply(m, k, mode) {
   db.others = (m.pending || []).filter(L.validRequest);
   const told = first ? '' : noteOutcomes(before, L.build(db.events));
   keep(k); save(); render();
+  if (typeof noteLoaded === 'function') noteLoaded();
   alert('Updated from the owner.' + (told ? '\n' + told : ''));
 }
 /* Worker: tell them what the owner has decided about their purchases since the last sync. */
@@ -279,6 +280,26 @@ function reconcile(m, k, keepWaiting) {
   alert(`Now matching the owner. Points: ${record.balance}. Requests still waiting: ${waiting_.length}. Removed: ${removed}.` + (told ? '\n' + told : ''));
 }
 // The input has to be part of the page: iPhone Safari can ignore a detached one.
+async function readPicked(f, mode) {
+  if (!f) return;
+  if (f.size > 4e6) return alert('That file is too large.');
+  let text;
+  try { text = await f.text(); } catch (e) { return alert('The file could not be read. In the Files app, open the shared folder and wait for it to download, then try again.'); }
+  receive(text, mode);
+}
+/* Buttons that open the file chooser are real file inputs the person taps directly.
+   iPhone Safari is far more reliable with that than with a script calling click(). */
+const fileBtn = (label, mode = '', cls = '') => `<label class="filebtn ${cls}">${esc(label)}<input type="file" data-pick="${esc(mode)}"></label>`;
+document.addEventListener('click', e => { if (e.target.dataset && e.target.dataset.pick !== undefined) busy = true; }, true);
+document.addEventListener('cancel', e => { if (e.target.dataset && e.target.dataset.pick !== undefined) setTimeout(() => { busy = false; }, 500); }, true);
+document.addEventListener('change', e => {
+  const i = e.target; if (!i.dataset || i.dataset.pick === undefined) return;
+  const f = i.files[0], mode = i.dataset.pick || undefined; i.value = '';
+  setTimeout(() => { busy = false; }, 500);
+  readPicked(f, mode);
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && busy) setTimeout(() => { busy = false; }, 3000); });
+// Used where the choice comes from a form (the reconcile dialog), so no button can be tapped directly.
 function pickFile(mode) {
   const old = document.getElementById('picker'); if (old) old.remove();
   const i = document.createElement('input');
@@ -288,13 +309,7 @@ function pickFile(mode) {
   busy = true;
   const done = () => { setTimeout(() => { busy = false; }, 500); };
   i.addEventListener('cancel', () => { done(); i.remove(); });
-  i.addEventListener('change', async () => {
-    done(); const f = i.files[0]; i.remove(); if (!f) return;
-    if (f.size > 4e6) return alert('That file is too large.');
-    let text;
-    try { text = await f.text(); } catch (e) { return alert('The file could not be read. In the Files app, open the shared folder and wait for it to download, then try again.'); }
-    receive(text, mode);
-  });
+  i.addEventListener('change', () => { done(); const f = i.files[0]; i.remove(); readPicked(f, mode); });
   i.click();
 }
 const pasteBox = mode => form('Paste an update', [{ name: 't', label: 'Paste the text you were sent', type: 'textarea', required: true }], f => { setTimeout(() => receive(f.t, mode), 0); }, 'Import');
@@ -662,6 +677,7 @@ const acts = {
     ask('buy.agree', { buyId: id });
   },
   reload: () => reloadApp(),
+  hardReload: () => location.reload(),
   seenNews: () => { db.news = []; save(); render(); },
   adjust: () => form('Add or deduct points', [
     { name: 'dir', label: 'Action', type: 'select', options: [[1, 'Add points'], [-1, 'Deduct points']] },
@@ -673,7 +689,7 @@ const acts = {
   }),
   sendUpdate: sendFile, copy: copyText,
   importFile: () => pickFile(), paste: () => pasteBox(),
-  reset: () => { if (confirm('Erase everything on this phone? Save the owner file first if you are the owner.') && confirm('Are you sure? This cannot be undone.')) { localStorage.removeItem(KEY); Crypt.forget().catch(() => {}); secret = null; db = null; tab = null; unlocked = false; render(); } },
+  reset: () => { if (confirm('Erase everything on this phone? Save the owner file first if you are the owner.') && confirm('Are you sure? This cannot be undone.')) { localStorage.removeItem(KEY); localStorage.removeItem('task-track-server'); Crypt.forget().catch(() => {}); secret = null; db = null; tab = null; unlocked = false; render(); } },
   startOwner: () => form('Set up as owner', [
     { name: 'ownerName', label: 'Your name', required: true },
     { name: 'workerName', label: "Worker's name", required: true },
@@ -941,10 +957,10 @@ function fineForm(id) {
 function syncScreen() {
   const n = unsent(), other = db.role === 'owner' ? S.workerName : S.ownerName;
   const owner = db.role === 'owner';
-  return `<h2>Swap updates</h2><p>${n ? `<b>${owner ? 'Changes not yet saved to the owner file.' : `${n} change${n === 1 ? '' : 's'} not yet sent.`}</b>` : 'Nothing waiting to be sent.'}${db.lastSent ? ` Last saved ${nice(db.lastSent)}.` : ''}</p>
+  return `${typeof serverSection === 'function' ? serverSection() : ''}<h2>${typeof srvState !== 'undefined' && srvState ? 'Swap files (backup)' : 'Swap updates'}</h2><p>${n ? `<b>${owner ? 'Changes not yet saved to the owner file.' : `${n} change${n === 1 ? '' : 's'} not yet sent.`}</b>` : 'Nothing waiting to be sent.'}${db.lastSent ? ` Last saved ${nice(db.lastSent)}.` : ''}</p>
   <p>${owner ? 'Using two devices? Use one at a time: <b>update from the owner file before you start</b>, and save it when you finish. Choose Save to Files > shared folder > Replace.'
     : `Save to Files > shared folder > replace your old file. To receive, pick <b>task-track-owner.txt</b>.`}</p>
-  <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${btn(owner ? 'Update from owner file' : 'Import update file', 'importFile')}${owner ? btn('Import worker file', 'importFile') : ''}${btn('Copy as text', 'copy', '', 'quiet')}${btn('Paste update text', 'paste', '', 'quiet')}</div>
+  <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${fileBtn(owner ? 'Update from owner file' : 'Import update file')}${owner ? fileBtn('Import worker file') : ''}${btn('Copy as text', 'copy', '', 'quiet')}${btn('Paste update text', 'paste', '', 'quiet')}</div>
   ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
   ${db.role === 'worker' ? `<h2>Out of step?</h2><div class="stack">${btn('Reconcile with owner', 'reconcile', '', 'quiet')}</div>` : ''}
   <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
@@ -976,8 +992,9 @@ function render() {
     $('nav').innerHTML = '';
     $('main').innerHTML = `<p>Tasks earn points, points buy rewards. Who uses this phone?</p>
       <h2>Owner</h2><div class="stack">${btn('Set up as owner', 'startOwner')}</div>
-      <p>Already set up on another device? Save the owner file there, then:</p><div class="stack">${btn('Add this owner device', 'joinOwner', '', 'quiet')}${btn('Paste owner file text', 'joinOwnerPaste', '', 'quiet')}</div>
-      <h2>Worker</h2><p>Get the first update from the owner, then:</p><div class="stack">${btn('Import owner\'s file', 'joinFile')}${btn('Paste owner\'s text', 'joinPaste', '', 'quiet')}</div>`;
+      <p>Already set up on another device? Save the owner file there, then:</p><div class="stack">${fileBtn('Add this owner device', 'owner', 'quiet')}${btn('Paste owner file text', 'joinOwnerPaste', '', 'quiet')}</div>
+      <h2>Using a server?</h2><div class="stack">${btn('Connect to server', 'connect', '', 'quiet')}</div>
+      <h2>Worker</h2><p>Get the first update from the owner, then:</p><div class="stack">${fileBtn('Import owner\'s file', 'join')}${btn('Paste owner\'s text', 'joinPaste', '', 'quiet')}</div>`;
     return;
   }
   S = db.role === 'owner' ? L.build(db.events, db.queue) : L.preview(db.events, waiting());
@@ -987,7 +1004,7 @@ function render() {
     $('nav').innerHTML = '';
     $('main').innerHTML = `<p>${owner ? "This is the owner's phone." : 'Enter your PIN to continue.'}</p><div class="stack">${btn('Unlock', 'unlock')}${owner
       ? btn('Forgot PIN', 'forgotPin', '', 'quiet')
-      : `</div><p>Forgotten it? Ask the owner to set a new one, then import their update.</p><div class="stack">${btn("Import owner's file", 'importFile', '', 'quiet')}${btn("Paste owner's text", 'paste', '', 'quiet')}`}</div>`;
+      : `</div><p>Forgotten it? Ask the owner to set a new one, then import their update.</p><div class="stack">${fileBtn("Import owner's file", '', 'quiet')}${btn("Paste owner's text", 'paste', '', 'quiet')}`}</div>`;
     return;
   }
   const views = screens[db.role];
@@ -997,7 +1014,7 @@ function render() {
   filterRules();
   const n = unsent();
   const must = jobs(...OPEN).filter(j => j.mandatory).length;
-  const fines = db.role === 'owner' ? penaltiesDue().length : 0;
+  const fines = db.role === 'owner' ? penaltiesDue().length + db.queue.length : 0; // things waiting in the Inbox
   $('nav').innerHTML = Object.keys(views).map(k => `<button type="button" data-act="tab" data-id="${k}" class="${k === tab ? 'on' : ''}">${k}${k === 'Sync' && n ? `<i>${n}</i>` : ''}${k === 'To do' && must ? `<i>${must}</i>` : ''}${k === 'Rewards' && news().length ? `<i>${news().length}</i>` : ''}${k === 'Inbox' && fines ? `<i>${fines}</i>` : ''}</button>`).join('');
 }
 
@@ -1016,6 +1033,15 @@ setInterval(lockIfIdle, 10000);
 document.addEventListener('visibilitychange', () => { lockIfIdle(); if (!document.hidden && !$('#dlg').open) render(); });
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 setInterval(() => { if (db && !document.hidden && !$('#dlg').open && tab !== 'Rules' && document.activeElement.id !== 'find') render(); }, 30000);
+/* If anything goes wrong, say so on screen instead of leaving a blank page. */
+function showError(msg) {
+  if (document.getElementById('fatal')) return;
+  const b = document.createElement('div'); b.id = 'fatal'; b.setAttribute('role', 'alert');
+  b.innerHTML = `<b>Something went wrong.</b> <span>${esc(String(msg).slice(0, 200))}</span> ${btn('Reload', 'hardReload')}`;
+  document.body.prepend(b);
+}
+window.addEventListener('error', e => showError(e.message));
+window.addEventListener('unhandledrejection', e => showError(e.reason && e.reason.message || e.reason));
 /* Updates. A new version installs in the background; "Reload app" switches to it. */
 function showUpdate() {
   if (document.getElementById('update')) return;

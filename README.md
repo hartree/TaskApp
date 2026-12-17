@@ -99,3 +99,8 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 
 ## Updating
 Upload the new files over the old ones. Then tap **Sync** > **Reload app** on each phone (or the **A new version is ready** notice). Your data is kept.
+
+## Sync by server (optional)
+- If you run the Task Track server, both phones sync by themselves while the app is open: **Sync** > **Connect to server**. The owner's changes are saved automatically and the worker's requests are sent automatically. The server stores only encrypted files.
+- Your old files still work as backups and for moving data: connect a phone that already has your data and it sends it to the server. After restoring a file, tap **Replace server data with this phone** if the server offers it.
+- Use **Invite a device** to add the worker's phone or another phone of yours, and **Devices** to remove one. The file swapping above keeps working as a backup.
