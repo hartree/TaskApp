@@ -119,6 +119,8 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 
 The owner buttons on the Sync tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's mirror them: Save worker file, Import owner data, Copy worker changes as text, Paste owner data text.
 
+When you open a paste box, it fills itself in if your clipboard already holds a Task Track update. Anything else you have copied is left alone. An iPhone may ask you to allow the paste the first time.
+
 ## Alerts when the app is closed (with the server)
 If you use the sync server, **Sync > Alerts when the app is closed** makes your phone get an alert, with the standard alert sound and the icon badge number, when a timer, restriction or penalty mode starts or ends, even with the app closed. Set it up once on the Mac mini (`server/README.md`, "Alerts when the app is closed"), then switch it on in the Home Screen app on each phone and allow notifications.
 - The alert says only "A timer has finished" or "A restriction has started", never which one. The server learns the times, not the contents.

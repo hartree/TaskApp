@@ -356,7 +356,16 @@ function pickFile(mode) {
   i.addEventListener('change', () => { setBusy(false); const f = i.files[0]; i.remove(); readPicked(f, mode); });
   i.click();
 }
-const pasteBox = mode => form('Paste an update', [{ name: 't', label: 'Paste the text you were sent', type: 'textarea', required: true }], f => { setTimeout(() => receive(f.t, mode), 0); }, 'Import');
+// Opens the paste box and, if the clipboard already holds a Task Track update, fills it in. Anything else on the
+// clipboard is left alone, so a copied password never lands in the box. iPhones may ask to allow the paste first.
+const looksLikeUpdate = t => { try { const b = JSON.parse(String(t).trim()); return !!b && b.app === 'points-pact' && b.v === 3; } catch (e) { return false; } };
+function pasteBox(mode) {
+  const el = form('Paste an update', [{ name: 't', label: 'Paste the text you were sent', type: 'textarea', required: true }], f => { setTimeout(() => receive(f.t, mode), 0); }, 'Import');
+  const box = el && el.querySelector('textarea');
+  if (box && navigator.clipboard && navigator.clipboard.readText) {
+    navigator.clipboard.readText().then(t => { if (!box.value && box.isConnected && looksLikeUpdate(t)) { box.value = t.trim(); box.dispatchEvent(new Event('input', { bubbles: true })); } }).catch(() => {});
+  }
+}
 
 /* ---------- forms ---------- */
 function itemForm(kind, id, preset, after) {
@@ -1307,6 +1316,7 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 51, title: 'Paste boxes fill themselves in', items: [['new', 'both', 'When you open a paste box and your clipboard already holds an update, the box is filled in for you. Other copied text is never pasted in. Your iPhone may ask you to allow the paste.']] },
   { v: 50, title: 'Lengths of time', items: [
     ['change', 'both', 'Every length of time is now typed with units: w weeks, d days, h hours, m minutes, s seconds. For example 3w 4d 12h 30m, 90m or 45s. Countdowns use the same style.'],
     ['new', 'owner', 'Timers and restrictions can now last up to a year. Lengths you saved before carry over unchanged.']] },
