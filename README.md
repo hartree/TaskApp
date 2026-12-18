@@ -88,8 +88,15 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 
 The owner buttons on the Sync tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's say Send update, Import update file, Copy as text and Paste update text.
 
+## Alerts when the app is closed (with the server)
+If you use the sync server, **Sync > Alerts when the app is closed** makes your phone get an alert, with the standard alert sound and the icon badge number, when a timer, restriction or penalty mode starts or ends, even with the app closed. Set it up once on the Mac mini (`server/README.md`, "Alerts when the app is closed"), then switch it on in the Home Screen app on each phone and allow notifications.
+- The alert says only "A timer has finished" or "A restriction has started", never which one. The server learns the times, not the contents.
+- The phone gives the server its list of coming starts and ends whenever the app is open and as you leave it. If something starts while the app is closed, that phone has no alert for it until the app is next opened.
+- The app's own start and finish tones play only while the app is open, so with the app open you may hear both.
+- Without the server, a closed web app cannot alert you (see below).
+
 ## Icon badge
-**Sync > Icon badge** puts a number on the app icon: tasks in progress plus reward timers that are running (a task with a timer counts once). Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. A web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. An alert can appear if you have only just switched away, before the phone puts the app to sleep, but do not rely on it. Alerts while closed would need a push service or a native app.
+**Sync > Icon badge** puts a number on the app icon: tasks in progress plus reward timers that are running (a task with a timer counts once). Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
 
 ## Timers on tasks and rewards
 - When adding or editing a task or reward you can set a **Duration in minutes** (0 = no timer) and who starts it.

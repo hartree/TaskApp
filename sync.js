@@ -49,13 +49,15 @@ async function connectServer(url, code, name) {
 }
 
 async function pullOwnerFile(manual) {
-  const r = await api('GET', `/api/owner?since=${srvState.ownerVersion}`);
+  const have = srvState.ownerVersion;
+  const r = await api('GET', `/api/owner?since=${have}`);
+  if (!srvState || srvState.ownerVersion !== have) return;   // changed while waiting (for example "Replace server data"): the next sync starts afresh
   if (r.status === 304) return;
   if (r.status === 401) throw new Error('This phone was removed from the server. Disconnect and connect again with a new code.');
   if (r.status !== 200) throw new Error((r.data && r.data.error) || 'Server error');
   const { version, text } = r.data;
   if (!text) { srvState.ownerVersion = 0; srvState.pushedMark = null; srvKeep(); return; }   // the server is empty (new or reset): this phone sends its data
-  if (version < srvState.ownerVersion) { net.older = true; throw new Error('The server has older data than this phone. Was it restored from a backup?'); }
+  if (version < have) { net.older = true; throw new Error('The server has older data than this phone. Was it restored from a backup?'); }
   if (db && db.role === 'owner') {
     if (dirtyOwner()) { net.conflict = true; throw new Error('The server has newer changes, and so does this phone. Tap "Use the server\'s version" to take the server\'s.'); }
     net.conflict = false;
@@ -121,6 +123,79 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sync
 window.addEventListener('online', () => syncNow(false));
 setTimeout(() => syncNow(false), 800);
 
+/* ---- alerts when the app is closed (optional: needs the server) ----
+   The phone tells the server WHEN things start and end, with a short generic message. At those times the
+   server sends a push through Apple, which wakes the app's service worker (sw.js) to show the alert and set
+   the icon badge. The server never sees what a timer or restriction is for, only that something starts or ends. */
+const PUSH_KEY = 'task-track-push';
+const pushPref = () => { try { return localStorage.getItem(PUSH_KEY) === '1'; } catch (e) { return false; } };
+const setPushPref = on => { try { localStorage.setItem(PUSH_KEY, on ? '1' : '0'); } catch (e) { alert('This phone would not save the setting.'); } };
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushNet = { sig: '', busy: false, problem: '', count: null, key: null };
+const keyBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const sameKey = (a, b) => !!a && !!b && a.byteLength === b.length && new Uint8Array(a).every((v, i) => v === b[i]);
+
+/* Every start and end still to come, with the badge number to show then. Nothing here names a task or reward. */
+function computeAlerts() {
+  if (!db || !S) return [];
+  const now = Date.now(), out = [];
+  const add = (at, word, what, badge) => { if (at > now) out.push({ at, body: `${what} has ${word}.`, badge, tag: `tt-${at}-${what[0]}${word[0]}` }); };
+  const timers = [...S.jobs.values(), ...S.buys.values()].filter(x => x.minutes && x.timer);
+  const inProgress = jobs('accepted', 'redo').length;
+  const rewardsRunning = t => [...S.buys.values()].filter(b => b.minutes && b.timer && +new Date(b.timer.start) <= t && t < +L.timerEnd(b)).length;
+  const badgeAt = t => (typeof badgePref === 'function' && badgePref() ? inProgress + rewardsRunning(t) : null);
+  for (const x of timers) { const s = +new Date(x.timer.start), e = +L.timerEnd(x); add(s, 'started', 'A timer', badgeAt(s)); add(e, 'finished', 'A timer', badgeAt(e)); }
+  for (const r of S.restrs.values()) {
+    if (L.restrStatus(r, new Date()) === 'ended') continue;
+    const e = L.restrEnd(r); add(+new Date(r.start), 'started', 'A restriction', badgeAt(+new Date(r.start))); if (Number.isFinite(e)) add(e, 'ended', 'A restriction', badgeAt(e));
+  }
+  for (const k of S.lockdowns) { add(+new Date(k.from), 'started', 'Penalty mode', badgeAt(+new Date(k.from))); add(+new Date(k.until), 'ended', 'Penalty mode', badgeAt(+new Date(k.until))); }
+  return out.sort((a, b) => a.at - b.at).slice(0, 100);
+}
+async function pushKey() {
+  if (pushNet.key) return pushNet.key;
+  const r = await api('GET', '/api/push/key');
+  if (r.status !== 200) throw new Error((r.data && r.data.error) || 'Could not ask the server about alerts.');
+  if (!r.data.available) throw new Error('Your server cannot send alerts yet: ' + (r.data.reason || 'not set up') + '.');
+  return (pushNet.key = r.data.key);
+}
+/* Subscribe if needed (and again if the server's key has changed), then give the server the current list. */
+async function pushUpload(force) {
+  if (!srvState || !db || !pushPref() || !pushSupported() || Notification.permission !== 'granted' || pushNet.busy || !navigator.onLine) return;
+  pushNet.busy = true;
+  try {
+    const key = await pushKey(), reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !sameKey(sub.options && sub.options.applicationServerKey, keyBytes(key))) { await sub.unsubscribe(); sub = null; }
+    if (!sub) { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); force = true; }
+    const j = sub.toJSON(), alerts = computeAlerts(), sig = JSON.stringify([j.endpoint, alerts]);
+    if (!force && sig === pushNet.sig) return;
+    const r = await api('PUT', '/api/push', JSON.stringify({ subscription: { endpoint: j.endpoint, keys: j.keys }, alerts }), { 'Content-Type': 'application/json' });
+    if (r.status !== 200) throw new Error((r.data && r.data.error) || 'The server did not accept the alerts.');
+    pushNet.sig = sig; pushNet.count = r.data.alerts; pushNet.problem = '';
+  } catch (e) { pushNet.problem = friendly(e); pushNet.sig = ''; }
+  finally { pushNet.busy = false; if (tab === 'Sync' && !$('#dlg').open && document.activeElement.tagName !== 'INPUT') render(); }
+}
+async function pushEnable() {
+  if (!srvState) return alert('Connect to your server first. It is the server that sends the alerts.');
+  if (!pushSupported()) return alert('This browser cannot receive alerts. On an iPhone, add Task Track to the Home Screen (iOS 16.4 or later) and open it from there.');
+  try { await pushKey(); } catch (e) { return alert(friendly(e)); }
+  let ok = Notification.permission === 'granted';
+  if (!ok) { try { ok = (await Notification.requestPermission()) === 'granted'; } catch (e) { ok = false; } }
+  if (!ok) return alert('Notifications are not allowed for Task Track. Allow them in Settings > Notifications, then try again.');
+  setPushPref(true); await pushUpload(true); render();
+  if (pushNet.problem) alert(pushNet.problem);
+}
+async function pushDisable(quiet) {
+  setPushPref(false); pushNet.sig = ''; pushNet.count = null; pushNet.problem = '';
+  try { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch (e) {}
+  try { if (srvState) await api('DELETE', '/api/push'); } catch (e) {}
+  if (!quiet) render();
+}
+setInterval(() => { if (pushPref() && !document.hidden) pushUpload(false); }, 5000);
+document.addEventListener('visibilitychange', () => { if (pushPref()) pushUpload(document.hidden); });   // leaving: make sure the server has the latest list
+setTimeout(() => { if (pushPref()) pushUpload(true); }, 2500);
+
 /* ---- screens ---- */
 function serverSection() {
   if (!srvState) return `<h2>Sync by server</h2><p>Optional. Updates then move between the two phones by themselves, with no files to save or pick. You need the address and a code from the person who runs the server.</p><div class="stack">${btn('Connect to server', 'connect', '', 'quiet')}</div>`;
@@ -129,7 +204,11 @@ function serverSection() {
   return `<h2>Sync by server</h2><p><b>Connected</b> to ${esc(host)} as the ${esc(srvState.role)}. Last synced: ${when}.${net.busy ? ' Syncing\u2026' : ''}</p>
     ${net.problem ? `<p class="late">${esc(net.problem)}</p>` : ''}
     <div class="stack">${btn('Sync now', 'syncNow')}${net.conflict && owner ? btn("Use the server's version", 'useServer', '', 'quiet') : ''}${net.older && owner ? btn('Replace server data with this phone', 'pushAll', '', 'quiet') : ''}${owner ? btn('Invite a device', 'invite', '', 'quiet') + btn('Devices', 'devices', '', 'quiet') : ''}${btn('Disconnect', 'disconnect', '', 'quiet')}</div>
-    <p class="empty">Syncs while the app is open, and again whenever you open it. A phone cannot sync in the background.</p>`;
+    <p class="empty">Syncs while the app is open, and again whenever you open it. A phone cannot sync in the background.</p>
+    <h2>Alerts when the app is closed</h2>
+    <p>Your server sends an alert, with the sound and icon badge, when a timer, restriction or penalty mode starts or ends, even if the app is closed. The alerts say only that something started or ended, never what. Needs the app on your Home Screen (iOS 16.4 or later).</p>
+    <button type="button" role="switch" aria-checked="${pushPref()}" class="switch" data-act="pushToggle" data-id=""><span>Alerts when closed</span><b>${pushPref() ? 'On' : 'Off'}</b></button>
+    ${pushPref() ? (pushNet.problem ? `<p class="late">${esc(pushNet.problem)}</p>` : `<p class="empty">${pushNet.count == null ? 'Registering\u2026' : `${pushNet.count} alert${pushNet.count === 1 ? '' : 's'} waiting on the server.`} Open the app now and then so the list stays current.</p>`) : ''}`;
 }
 Object.assign(acts, {
   connect: () => form('Connect to server', [
@@ -138,6 +217,7 @@ Object.assign(acts, {
     { name: 'name', label: 'Name for this phone (optional)' }
   ], f => { connectServer(f.url, f.code, f.name); }, 'Connect'),
   syncNow: () => syncNow(true),
+  pushToggle: () => (pushPref() ? pushDisable() : pushEnable()),
   useServer: async () => {
     if (!confirm("Replace this phone's unsaved changes with the server's version?")) return;
     const r = await api('GET', '/api/owner');
@@ -148,6 +228,7 @@ Object.assign(acts, {
   },
   pushAll: async () => {
     if (!confirm('Replace the data on the server with the data on this phone? Do this after restoring the server from an older backup, or to go back to a file you restored here.')) return;
+    while (net.busy) await new Promise(r => setTimeout(r, 50));   // let any sync in flight finish first
     const r = await api('GET', '/api/owner');
     if (r.status !== 200) return alert('Could not reach the server.');
     srvState.ownerVersion = r.data.version; srvState.pushedMark = null; net.older = false; net.conflict = false; srvKeep();
@@ -178,5 +259,5 @@ Object.assign(acts, {
       api('DELETE', '/api/devices/' + encodeURIComponent(f.rm)).then(x => toast(x.status === 200 ? 'Device removed.' : 'Could not remove it.')).catch(e => alert(friendly(e)));
     }, 'Apply');
   },
-  disconnect: () => { if (confirm('Disconnect this phone from the server? Your data on this phone is kept.')) { srvState = null; srvKeep(); net.problem = ''; net.conflict = false; render(); } }
+  disconnect: async () => { if (confirm('Disconnect this phone from the server? Your data on this phone is kept.')) { if (pushPref()) await pushDisable(true); srvState = null; srvKeep(); net.problem = ''; net.conflict = false; render(); } }
 });

@@ -1290,6 +1290,7 @@ function updateBadge() {
 }
 /* Only works while the page is still alive (for example just after leaving it): iPhones stop web apps soon after. */
 function notifyAway(kind) {
+  if (typeof pushPref === 'function' && pushPref()) return;   // the server's alert covers it
   if (!badgePref() || !document.hidden || !('Notification' in window) || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
   navigator.serviceWorker.ready.then(r => r.showNotification('Task Track', { body: kind === 'start' ? 'A timer or restriction has started.' : 'A timer or restriction has finished.', tag: 'tt-' + kind })).catch(() => {});
 }
