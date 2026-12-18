@@ -45,6 +45,9 @@ Only the owner's devices can change the record. A worker file holds requests onl
 ## Names, PINs and passphrases (owner: Sync > Names and passwords)
 Change names, owner PIN, worker PIN, either passphrase, or the recovery code, then save the owner file. Nothing can be viewed once set, only replaced. A forgotten owner PIN needs the recovery code.
 
+## App colours (owner: Sync > Names and passwords > Edit names and colours)
+Choose a colour for the owner screens and another for the worker screens: green, orange, blue, purple, teal, pink or slate grey. The owner screens start green and the worker screens orange. Red isn't offered, because the app uses red for mandatory tasks and warnings. Choosing a colour previews it at once, and Cancel puts the saved colour back. Each has a lighter version for dark mode, checked to stay readable. The worker's phone changes the next time they import your update.
+
 ## Deadlines and mandatory tasks
 Tasks > Assign lets the owner set a date and time and mark the task mandatory. Change either later with Deadline / mandatory on the open task. Mandatory tasks go straight to the worker's to-do list in red, cannot be declined or given up, and are counted on the To do tab. A mandatory task with a deadline can carry a deduction. The worker sees the warning ("Miss this and lose N pts") until the deadline. If it is missed, only the owner sees it, under Penalties to confirm in the Inbox. Confirm (the amount can be changed) or Waive. Points move only on Confirm, and the worker sees it after the next update.
 - Import the worker's latest file before confirming. Work they marked done in time raises no penalty. If you confirm and then find it was on time, add the points back from the Points tab.

@@ -674,13 +674,21 @@ const acts = {
     const want = currentPin();
     pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return alert('Wrong PIN.'); unlocked = true; lastActive = Date.now(); render(); });
   }, 'Unlock'),
-  names: () => form('Names', [
-    { name: 'ownerName', label: 'Owner name (shown to the worker)', value: S.ownerName, required: true },
-    { name: 'workerName', label: 'Worker name', value: S.workerName, required: true }
-  ], f => {
-    if (!f.ownerName.trim() || !f.workerName.trim()) return false;
-    emit('setup', { ownerName: f.ownerName.trim(), workerName: f.workerName.trim() });
-  }),
+  names: () => {
+    const opts = Object.entries(L.COLOURS).map(([id, c]) => [id, c.name]);
+    const el = form('Names and colours', [
+      { name: 'ownerName', label: 'Owner name (shown to the worker)', value: S.ownerName, required: true },
+      { name: 'workerName', label: 'Worker name', value: S.workerName, required: true },
+      { name: 'ownerColour', label: 'Colour for the owner screens (this phone)', type: 'select', value: S.ownerColour, options: opts },
+      { name: 'workerColour', label: 'Colour for the worker screens', type: 'select', value: S.workerColour, options: opts },
+      { type: 'note', label: "Choosing a colour previews it. The worker's phone changes after your next update." }
+    ], f => {
+      if (!f.ownerName.trim() || !f.workerName.trim()) return false;
+      emit('setup', { ownerName: f.ownerName.trim(), workerName: f.workerName.trim(), ownerColour: f.ownerColour, workerColour: f.workerColour });
+    });
+    for (const k of ['ownerColour', 'workerColour']) el.elements.namedItem(k).onchange = e => applyTheme(e.target.value);
+    $('#dlg').addEventListener('close', () => applyTheme(), { once: true });
+  },
   workerPin: () => form(`${S.workerName}'s PIN`, [
     { type: 'note', label: S.workerPin ? 'A PIN is set. Set a new one here if it is forgotten.' : 'No PIN is set.' },
     { name: 'own', label: 'Your owner PIN', type: 'password', digits: true, required: true },
@@ -968,6 +976,16 @@ function applyPenalty(x, rule) {
   ], f => emit('adjust', { amount: -x.points, reason: `Penalty: ${x.title}${rule ? ` \u2013 rule: ${rule.title}` : ''}${f.note.trim() ? ` (${f.note.trim()})` : ''}` }), `Deduct ${pts(x.points)}`);
 }
 
+/* The app's accent colour for this phone's mode. A preview id overrides it while the names dialog is open. */
+function applyTheme(preview) {
+  const id = preview || (db && S ? (db.role === 'owner' ? S.ownerColour : S.workerColour) : 'green'), c = L.COLOURS[id] || L.COLOURS.green;
+  let el = document.getElementById('theme');
+  if (!el) { el = document.createElement('style'); el.id = 'theme'; document.head.appendChild(el); }
+  const css = `:root{--main:${c.light}}@media (prefers-color-scheme:dark){:root{--main:${c.dark}}}`;
+  if (el.textContent !== css) el.textContent = css;
+  const meta = document.querySelector('meta[name=theme-color]');
+  if (meta) meta.content = window.matchMedia && matchMedia('(prefers-color-scheme:dark)').matches ? c.dark : c.light;
+}
 const banner = text => `<p class="banner" role="alert">${esc(text)}</p>`;
 function penaltyModeForm() {
   form('Penalty mode', [
@@ -1169,7 +1187,7 @@ function syncScreen() {
   <p>${owner ? 'Using two devices? Use one at a time: <b>update from the owner file before you start</b>, and save it when you finish. Choose Save to Files > shared folder > Replace.'
     : `Save to Files > shared folder > replace your old file. To receive, pick <b>task-track-owner.txt</b>.`}</p>
   <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${fileBtn(owner ? 'Sync owner changes from another device' : 'Import update file')}${owner ? fileBtn('Import worker changes') : ''}${btn(owner ? 'Copy owner data as text' : 'Copy as text', 'copy', '', 'quiet')}${btn(owner ? 'Paste worker changes text' : 'Paste update text', 'paste', '', 'quiet')}</div>
-  ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner private passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
+  ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names and colours', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner private passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
   ${db.role === 'worker' ? `<h2>Out of step?</h2><div class="stack">${btn('Reconcile with owner', 'reconcile', '', 'quiet')}</div>` : ''}
   <h2>Sounds</h2><p>Play a sound on this phone when a timer, restriction or penalty mode starts or finishes. It only plays while the app is open and the phone is not on silent.</p>
   <button type="button" role="switch" aria-checked="${soundPref()}" class="switch" data-act="sound" data-id=""><span>Timer sounds</span><b>${soundPref() ? 'On' : 'Off'}</b></button>
@@ -1203,6 +1221,7 @@ const screens = {
 
 function render() {
   if (!db) {
+    applyTheme();
     $('header').innerHTML = '<h1>Task Track</h1>';
     $('nav').innerHTML = '';
     $('main').innerHTML = `<p>Tasks earn points, points buy rewards. Who uses this phone?</p>
@@ -1214,6 +1233,7 @@ function render() {
   }
   S = db.role === 'owner' ? L.build(db.events, db.queue) : L.preview(db.events, waiting());
   restrSig = sigNow();
+  applyTheme();
   if (currentPin() && !unlocked) {
     const owner = db.role === 'owner';
     $('header').innerHTML = '<h1>Task Track</h1>';

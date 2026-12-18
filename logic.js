@@ -21,10 +21,19 @@
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
   const is = (x, ...st) => !!x && st.includes(x.status);
 
+  /* App colours, one per mode, chosen by the owner. Each has a light and a dark version, checked for readable text.
+     Red is left out on purpose: it means "mandatory" and "warning" in the app. */
+  const COLOURS = {
+    green: { name: 'Green', light: '#245c4a', dark: '#6fcbaa' }, orange: { name: 'Orange', light: '#b45309', dark: '#ffb066' },
+    blue: { name: 'Blue', light: '#1d4ed8', dark: '#8ab4ff' }, purple: { name: 'Purple', light: '#6d3fb3', dark: '#c4a5ff' },
+    teal: { name: 'Teal', light: '#0f6b73', dark: '#6fd3dc' }, pink: { name: 'Pink', light: '#b02a6b', dark: '#ff9ec8' },
+    slate: { name: 'Slate grey', light: '#4b5563', dark: '#b7c0cc' }
+  };
+  const colourOr = (id, fallback) => (typeof id === 'string' && Object.prototype.hasOwnProperty.call(COLOURS, id) ? id : fallback);
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ ownerName: 'Owner', workerName: 'Worker', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
+  const blank = () => ({ ownerName: 'Owner', workerName: 'Worker', ownerColour: 'green', workerColour: 'orange', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -157,7 +166,7 @@
       const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
       const set = (x, patch) => Object.assign(x, patch, { at: e.at });
       switch (e.type) {
-        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; break;
+        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); break;
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
         case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: str(d.restrId), deleted: !!d.deleted }); break;
@@ -259,6 +268,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd };
+  const api = { build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
