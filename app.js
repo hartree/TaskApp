@@ -246,7 +246,8 @@ function unlockBox(text, saved, title, then) {
 }
 function receive(text, mode) {
   let box;
-  try { box = JSON.parse(text.trim()); } catch (e) { return alert('That is not a complete Task Track file.'); }
+  text = updateText(text) || String(text || '').trim();   // ignore any words around the update
+  try { box = JSON.parse(text); } catch (e) { return alert('That is not a complete Task Track file.'); }
   if (box && box.app === 'points-pact' && box.v === 3) {
     if (mode === 'owner' || (db && db.role === 'owner')) {
       return unlockBox(box.private, ownerSecret, 'Enter your owner passphrase', (m, k) => loadOwner(m, k, box.shared));
@@ -393,12 +394,15 @@ function pickFile(mode) {
 }
 // Opens the paste box and, if the clipboard already holds a Task Track update, fills it in. Anything else on the
 // clipboard is left alone, so a copied password never lands in the box. iPhones may ask to allow the paste first.
-const looksLikeUpdate = t => { try { const b = JSON.parse(String(t).trim()); return !!b && b.app === 'points-pact' && b.v === 3; } catch (e) { return false; } };
+// An owner file (v 3) or a worker's changes (v 2), even with other text around it, as can happen when it is copied out of a message.
+const updateText = t => { const s = String(t || ''), a = s.indexOf('{'), z = s.lastIndexOf('}'); if (a < 0 || z < a) return ''; const j = s.slice(a, z + 1);
+  try { const b = JSON.parse(j); return b && b.app === 'points-pact' && (b.v === 3 || (b.v === 2 && typeof b.data === 'string')) ? j : ''; } catch (e) { return ''; } };
+const looksLikeUpdate = t => !!updateText(t);
 function pasteBox(mode) {
   const el = form('Paste an update', [{ name: 't', label: 'Paste the text you were sent', type: 'textarea', required: true }], f => { setTimeout(() => receive(f.t, mode), 0); }, 'Import');
   const box = el && el.querySelector('textarea');
   if (box && navigator.clipboard && navigator.clipboard.readText) {
-    navigator.clipboard.readText().then(t => { if (!box.value && box.isConnected && looksLikeUpdate(t)) { box.value = t.trim(); box.dispatchEvent(new Event('input', { bubbles: true })); } }).catch(() => {});
+    navigator.clipboard.readText().then(t => { const u = updateText(t); if (!box.value && box.isConnected && u) { box.value = u; box.dispatchEvent(new Event('input', { bubbles: true })); } }).catch(() => {});
   }
 }
 
@@ -617,17 +621,17 @@ const acts = {
   edit: id => itemForm(S.items.get(id).kind, id),
   archive: id => { const i = S.items.get(id); if (confirm(`Remove "${i.title}" from the list? Past history is kept.`)) emit('item.save', { ...i, archived: true }); },
   offer: id => {
-    const i = S.items.get(id), o = S.offers.get(id) || {}, reward = i.kind !== 'task';
-    form(reward ? `Discount: ${i.title}` : `Special offer: ${i.title}`, [
-      { type: 'note', label: `Normally ${pts(i.points)}. ${reward ? 'The discount' : 'The offer'} ends by itself after the last day${reward ? ', or sooner if you set a limit' : ''}.` },
-      { name: 'points', label: i.kind === 'task' ? 'Points earned during offer' : 'Points cost during discount', type: 'number', value: o.points, required: true },
+    const i = S.items.get(id), o = S.offers.get(id) || {}, reward = i.kind !== 'task', word = reward ? 'discount' : 'bonus';
+    form(reward ? `Discount: ${i.title}` : `Bonus: ${i.title}`, [
+      { type: 'note', label: `Normally ${pts(i.points)}. The ${word} ends by itself after the last day, or sooner if you set a limit.${reward ? '' : ` A task taken at the bonus price keeps it, and counts towards the limit while it is open.`}` },
+      { name: 'points', label: reward ? 'Points cost during discount' : 'Points earned during bonus', type: 'number', value: o.points, required: true },
       { name: 'from', label: 'First day', type: 'date', value: o.from || today(), required: true },
       { name: 'to', label: 'Last day', type: 'date', value: o.to || today(), required: true },
-      ...(reward ? [{ name: 'max', label: 'Most purchases at the discount (0 = no limit)', type: 'number', value: o.max || 0, required: true }] : [])
+      { name: 'max', label: reward ? 'Most purchases at the discount (0 = no limit)' : 'Most times at the bonus price (0 = no limit)', type: 'number', value: o.max || 0, required: true }
     ], f => {
       if (f.to < f.from) { alert('The last day is before the first day.'); return false; }
-      if (reward && !(Number.isInteger(+f.max) && +f.max >= 0)) { alert('Enter a whole number of purchases, or 0 for no limit.'); return false; }
-      emit('offer.set', { itemId: id, ...f, max: reward ? +f.max : 0 });
+      if (!(Number.isInteger(+f.max) && +f.max >= 0)) { alert(`Enter a whole number of ${reward ? 'purchases' : 'times'}, or 0 for no limit.`); return false; }
+      emit('offer.set', { itemId: id, ...f, max: +f.max });
     });
   },
   endOffer: id => emit('offer.clear', { itemId: id }),
@@ -651,6 +655,19 @@ const acts = {
     if (!dueOk(f.due) || !penaltyOk(f)) return false;
     emit('job.offer', { jobId: uid(), title: f.title.trim(), points: +f.points, period: 'once', note: f.note.trim(), due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
   }, 'Send to ' + WRK()),
+  randomTask: () => pickRandom(),
+  randomNext: () => pickRandom(),
+  randomClose: () => { randomPick = null; render(); },
+  /* Give the suggested task now: mandatory unless changed, so it goes straight to In progress for the worker. */
+  randomAssign: id => {
+    const i = S.items.get(id);
+    form(`Assign now: ${i.title}`, [{ type: 'note', label: `${WRK()} is asked to start this straight away. As a mandatory task it goes straight to their To do list as in progress, and cannot be declined or given up.` },
+      ...termFields({ mandatory: true }), { name: 'note', label: 'Message', type: 'textarea', value: 'Please start this now.' }], f => {
+      if (!dueOk(f.due) || !penaltyOk(f)) return false;
+      emit('job.offer', { jobId: uid(), taskId: id, points: L.price(S, i, today()).points, period: L.periodKey(i.repeat, new Date()), note: f.note, due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
+      randomPick = null;
+    }, 'Assign');
+  },
   assign: id => {
     const i = S.items.get(id);
     form(`Assign to ${S.workerName}: ${i.title}`, [...termFields({}), { name: 'note', label: 'Message (optional)', type: 'textarea' }], f => {
@@ -1087,14 +1104,15 @@ const cycleSections = () => { const l = cycleLists(); return section('Overdue ta
 function itemCard(i) {
   const pr = L.price(S, i, today()), o = pr.offer || pr.upcoming, owner = db.role === 'owner', task = i.kind === 'task';
   const repeat = freq(i);
-  const raw = S.offers.get(i.id), spent = !task && !!raw && !pr.offer && !pr.upcoming && raw.max > 0 && raw.used >= raw.max && raw.from <= today() && today() <= raw.to;
-  const word = task ? 'Special offer' : 'Discount', lim = o && o.max > 0 ? ` \u00b7 ${Math.max(0, o.max - o.used)} of ${o.max} left` : '';
-  const offer = pr.offer ? `<p class="offer">${word} until ${nice(o.to)}${owner || o.max > 0 ? lim : ''} (normally ${pts(i.points)})</p>` : (o && owner ? `<p class="offer">${task ? 'Offer' : 'Discount'} of ${pts(o.points)} from ${nice(o.from)} to ${nice(o.to)}${lim}</p>` : (spent && owner ? `<p class="offer">Discount finished: all ${raw.max} used. Back to ${pts(i.points)}.</p>` : ''));
+  const raw = S.offers.get(i.id), left = L.offerLeft(S, i), spent = !!raw && !pr.offer && !pr.upcoming && raw.max > 0 && left === 0 && raw.from <= today() && today() <= raw.to;
+  const word = task ? 'Bonus' : 'Discount', lim = o && o.max > 0 ? ` \u00b7 ${left} of ${o.max} left` : '';
+  const offer = pr.offer ? `<p class="offer">${word} until ${nice(o.to)}${lim} (normally ${pts(i.points)})</p>` : (o && owner ? `<p class="offer">${word} of ${pts(o.points)} from ${nice(o.from)} to ${nice(o.to)}${lim}</p>`
+    : (spent && owner ? `<p class="offer">${task ? `Bonus used up: all ${raw.max} taken` : `Discount finished: all ${raw.max} used`}. Back to ${pts(i.points)}.</p>` : ''));
   const free = task ? L.taskFree(S, i, new Date()) : L.rewardFree(S, i);
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + (task && cyc(i) && !cyc(i).active && ['todo', 'overdue'].includes(cyc(i).status) ? btn('Skip', 'skip', i.id, 'quiet') : '') + (task && cyc(i) && cyc(i).status === 'skipped' ? btn('Required again', 'unskip', i.id, 'quiet') : '') + btn(task ? 'Offer' : 'Discount', 'offer', i.id, 'quiet') + ((o || spent) ? btn(task ? 'End offer' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task && i.repeat !== 'adhoc' ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + (task && cyc(i) && !cyc(i).active && ['todo', 'overdue'].includes(cyc(i).status) ? btn('Skip', 'skip', i.id, 'quiet') : '') + (task && cyc(i) && cyc(i).status === 'skipped' ? btn('Required again', 'unskip', i.id, 'quiet') : '') + btn(task ? 'Bonus' : 'Discount', 'offer', i.id, 'quiet') + ((o || spent) ? btn(task ? 'End bonus' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Start task', 'take', i.id);
@@ -1161,6 +1179,22 @@ const EYE = { open: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none"
 const eyeBtn = (id, hidden, kind = 'hist') => `<button type="button" class="quiet eye" data-act="${kind}${hidden ? 'Show' : 'Hide'}" data-id="${esc(id)}" aria-label="${hidden ? 'Unhide this entry' : 'Hide this entry from the history'}" title="${hidden ? 'Unhide' : 'Hide from the history'}">${hidden ? EYE.open : EYE.shut}</button>`;
 const TRASH = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
 const trashBtn = (id, kind) => `<button type="button" class="quiet eye trash" data-act="${kind}Purge" data-id="${esc(id)}" aria-label="Delete this entry permanently" title="Delete for good">${TRASH}</button>`;
+/* ----- Pick a random task (owner) ----- */
+const REFRESH = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>';
+let randomPick = null;   // the suggested task's id, while the suggestion is showing
+/* Tasks that can be given right now: not taken, and not already done or skipped this period. */
+const pickable = () => items('task').filter(i => { if (!L.taskFree(S, i, new Date())) return false; const c = cyc(i); return !c || !['done', 'skipped'].includes(c.status); });
+function pickRandom() {
+  const all = pickable(), others = all.filter(i => i.id !== randomPick), from = others.length ? others : all;
+  if (!from.length) { randomPick = null; alert('No tasks can be given right now: they are all taken, done or skipped for now.'); return render(); }
+  randomPick = from[Math.floor(Math.random() * from.length)].id; render();
+}
+function randomCard() {
+  const i = randomPick && S.items.get(randomPick);
+  if (!i || !pickable().some(x => x.id === i.id)) { randomPick = null; return ''; }
+  const pr = L.price(S, i, today()), again = `<button type="button" class="quiet eye" data-act="randomNext" data-id="" aria-label="Suggest another task" title="Suggest another">${REFRESH}</button>`;
+  return `<article class="random-pick"><div class="row"><h3><small>Random pick</small><br>${esc(i.title)}</h3><span class="pts"><b class="badge">+${esc(pts(pr.points))}</b>${again}</span></div>${p(i.details)}<small>${esc(freq(i))}</small><div class="actions">${btn('Assign now', 'randomAssign', i.id)}${btn('Close', 'randomClose', '', 'quiet')}</div></article>`;
+}
 function history() {
   const owner = db.role === 'owner', hid = owner ? S.hiddenHist : new Set(), all = S.ledger.slice().reverse();
   const count = all.filter(l => hid.has(l.id)).length;
@@ -1513,9 +1547,12 @@ const saveMode = () => (db.role === 'owner' ? S.ownerSave : S.workerSave);
 /* Worker only, and not when the server syncs by itself: load the latest owner data, the same way the save icon is set to work
    (a file chosen from Files, or the copied text pasted). The file picker is a real file input under the icon, which iPhones need. */
 const LOAD_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v2"/><path d="M3 19l3-8a1 1 0 0 1 .95-.7H21a1 1 0 0 1 .95 1.3l-2.4 7a1 1 0 0 1-.95.7H3z"/></svg>';
+/* Header load icon. Worker: load the owner's latest data. Owner: import the worker's changes. It follows how the
+   worker's phone sends them (copied text or a file, set in Names and colours). Hidden when the server syncs by itself. */
 function loadChip() {
-  if (db.role !== 'worker' || serverOn()) return '';
-  const copy = saveMode() === 'copy', label = `Load ${OWN()}'s latest data ${copy ? 'from copied text' : 'from a file'}`;
+  if (serverOn()) return '';
+  const owner = db.role === 'owner', copy = owner ? S.workerSave === 'copy' : saveMode() === 'copy';
+  const label = owner ? `Import ${WRK()}'s changes ${copy ? 'from copied text' : 'from a file'}` : `Load ${OWN()}'s latest data ${copy ? 'from copied text' : 'from a file'}`;
   return copy ? `<button type="button" class="load-chip" data-act="paste" data-id="" aria-label="${esc(label)}" title="${esc(label)}">${LOAD_ICON}</button>`
     : `<label class="load-chip" title="${esc(label)}">${LOAD_ICON}<input type="file" data-pick="" aria-label="${esc(label)}"></label>`;
 }
@@ -1777,6 +1814,12 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 79, title: 'Task bonus limits and pasting', items: [
+    ['fix', 'both', 'Paste boxes now fill themselves in with ' + WRK() + "'s changes as well as " + OWN() + "'s data, and leave out any words around the update, as when it is copied out of a message. Before, only " + OWN() + "'s data was recognised."],
+    ['change', 'both', 'A special offer on a task is now called a Bonus. It can have a limit on how many times it is taken at the bonus price; after that the task is back to its normal points. A task taken at the bonus price keeps it.'],
+    ['new', 'owner', 'Bonus on a task has a most-times limit (0 = no limit), counted from approved tasks done at the bonus price, with ones taken and still open held against it. Ad hoc tasks no longer show Missed.'],
+    ['new', 'owner', 'A folder icon at the top imports ' + WRK() + "'s changes: it opens the paste box (filled in from the clipboard) or the file picker, whichever " + WRK() + "'s phone is set to use. It is hidden with server sync."],
+    ['new', 'owner', 'Pick random task, on the Tasks tab, suggests a task that can be given now. The circular arrows suggest another; Assign now gives it as mandatory by default, so it goes straight to in progress.']] },
   { v: 78, title: 'Overdraft', items: [
     ['new', 'owner', 'Overdraft, on the Points tab: let ' + WRK() + ' buy rewards past zero, down to a limit you set. While the balance is below zero, a daily charge comes off at 8am (a fixed number of points, or a percentage of the amount below zero, rounded up), and the restrictions you choose are active. They end by themselves when the balance is back to 0 or more.'],
     ['new', 'owner', 'A purchase that would take the balance below zero is flagged in the Inbox with the new balance, the daily charge and the restrictions, and approving it asks you first. One past the limit cannot be approved: turn it down or amend the price.'],
@@ -1910,7 +1953,7 @@ document.addEventListener('click', e => {
 const screens = {
   owner: {
     Inbox: () => ((t => (t.length ? section('Timers', t.map(x => (S.jobs.has(x.id) ? jobCard(x) : buyCard(x))), '') : ''))([...S.jobs.values(), ...S.buys.values()].filter(x => ['running', 'scheduled'].includes(L.timerStatus(x, new Date()))))) + (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To rank', jobs('submitted').map(jobCard), 'Nothing to rank.') + section('Purchases', buys('pending').map(buyCard), 'None.') + cycleSections() + section('Waiting on ' + WRK(), [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
-    Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('New task', 'newTask', '', 'quiet')}</div>` + taskFilterBar() + grouped('Task list', taskList(), itemCard, taskEmpty('Add your first task.'), 'tasks'),
+    Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('Pick random task', 'randomTask', '', 'quiet')}${btn('New task', 'newTask', '', 'quiet')}</div>` + randomCard() + taskFilterBar() + grouped('Task list', taskList(), itemCard, taskEmpty('Add your first task.'), 'tasks'),
     Rewards: () => `<div class="stack">${btn('New reward', 'newReward')}</div>` + grouped('Reward list', items('reward'), itemCard, 'Add your first reward.', 'rewards') + bonusSection(),
     Rules: rulebook,
     Penalties: penaltiesScreen,

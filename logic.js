@@ -107,7 +107,7 @@
 
   function newJob(s, d, at, status) {
     const item = s.items.get(d.taskId);
-    s.jobs.set(d.jobId, { ...timing(item), timer: null, acceptedAt: status === 'accepted' ? at : '', id: str(d.jobId), taskId: d.taskId ? str(d.taskId) : null, title: item ? item.title : str(d.title), points: Math.max(0, num(d.points)), period: str(d.period), note: str(d.note), due: str(d.due), mandatory: !!d.mandatory, penalty: Math.max(0, num(d.penalty)), sentAt: status === 'submitted' ? str(d.sentAt || at) : '', status, at });
+    s.jobs.set(d.jobId, { ...timing(item), timer: null, madeAt: at, acceptedAt: status === 'accepted' ? at : '', id: str(d.jobId), taskId: d.taskId ? str(d.taskId) : null, title: item ? item.title : str(d.title), points: Math.max(0, num(d.points)), period: str(d.period), note: str(d.note), due: str(d.due), mandatory: !!d.mandatory, penalty: Math.max(0, num(d.penalty)), sentAt: status === 'submitted' ? str(d.sentAt || at) : '', status, at });
   }
 
   /* Apply one worker request. preview = not yet approved, so never move points. */
@@ -363,6 +363,7 @@
             const stop = earnBlock(s, job.sentAt || job.at || e.at), award = stop ? 0 : Math.max(0, num(d.award));   // work done while a no-points restriction was active earns nothing
             set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback), noPoints: stop ? stop.title : '' });
             post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)${stop ? ` \u2013 no points: ${stop.title}` : ''}`);
+            useBonus(s, job);
             // a restriction given along with tasks ends when the owner has confirmed every one of them as done
             for (const r of s.restrs.values()) if (r.untilJobs && r.untilJobs.includes(job.id) && !r.endedAt && r.untilJobs.every(id => { const j = s.jobs.get(id); return j && j.status === 'done'; })) { r.endedAt = e.at; r.taskDone = true; }
           } break;
@@ -391,9 +392,23 @@
     const o = buy.rewardId ? s.offers.get(buy.rewardId) : null;
     if (offerOpen(o, day(new Date(at))) && buy.cost === o.points) o.used++;
   }
+  /* A task bonus with a limit: approved jobs taken at the bonus price use it up, and ones taken at that price
+     and still open are held against it, so no more can be taken than the limit allows. */
+  const atBonus = (o, j) => !!o && j.points === o.points && !!j.madeAt && o.from <= day(new Date(j.madeAt)) && day(new Date(j.madeAt)) <= o.to;
+  function useBonus(s, job) {
+    const o = job.taskId ? s.offers.get(job.taskId) : null;
+    if (atBonus(o, job) && !(o.max > 0 && o.used >= o.max)) o.used++;
+  }
+  const heldBonus = (state, item, o) => [...state.jobs.values()].filter(j => j.taskId === item.id && TAKEN.includes(j.status) && atBonus(o, j)).length;
+  /* How many more times an offer can be taken: null when it has no limit. */
+  function offerLeft(state, item) {
+    const o = state.offers.get(item.id);
+    if (!o || !(o.max > 0)) return null;
+    return Math.max(0, o.max - o.used - (item.kind === 'task' ? heldBonus(state, item, o) : 0));
+  }
   function price(state, item, today) {
     const o = state.offers.get(item.id);
-    const live = offerOpen(o, today);
+    const live = offerOpen(o, today) && (item.kind !== 'task' || offerLeft(state, item) !== 0);
     return { points: live ? o.points : item.points, offer: live ? o : null, upcoming: o && today < o.from ? o : null };
   }
   function taskFree(state, item, now) {
@@ -437,6 +452,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
+  const api = { offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
