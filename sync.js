@@ -117,7 +117,7 @@ async function pullOwnerFile(manual) {
     net.conflict = false;
   } else if (db && db.role === 'worker') {
     const box = JSON.parse(text), env = JSON.parse(box.shared);
-    if (secret && secret.salt !== env.salt && !manual) throw new Error('The owner changed the shared passphrase. Tap Sync now and enter it.');
+    if (secret && secret.salt !== env.salt && !manual) throw new Error(OWN() + ' changed the shared passphrase. Tap Sync now and enter it.');
   } else {                                                                     // first load on a new phone: asks for the passphrase(s)
     if ($('#dlg').open || (!manual && net.asked === version)) return;
     net.asked = version;

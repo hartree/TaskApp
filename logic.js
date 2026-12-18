@@ -14,8 +14,10 @@
     if (repeat === 'monthly') return day(d).slice(0, 7);
     return 'once';
   }
-  /* What a worker may ASK for. Nothing here counts until the owner decides. */
-  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start'];
+  /* What a worker may ASK for. Nothing here counts until the owner decides. The owner's phone decides some of these
+     itself on import (starting or declining a task, progress notes, worker-started timers); only finishing, failing,
+     giving up, purchases, extensions and early lifts wait for the owner. */
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress'];
   const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
     !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
@@ -77,9 +79,15 @@
     const made = (map, id) => { if (preview) map.get(id).waiting = true; };
     switch (e.type) {
       case 'job.accept':
-        if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0 }, e.at, 'accepted'); made(s.jobs, d.jobId); } else if (is(job, 'offered')) set(job, { status: 'accepted', acceptedAt: e.at }); break;
+        if (!job) newJob(s, { ...d, due: '', mandatory: false, penalty: 0 }, e.at, 'accepted'); else if (is(job, 'offered')) Object.assign(job, { status: 'accepted', acceptedAt: e.at, at: e.at }); break;
       case 'job.log': if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0, sentAt: e.sent || e.at }, e.at, 'submitted'); made(s.jobs, d.jobId); } break;
-      case 'job.decline': if (is(job, 'offered') && !job.mandatory) set(job, { status: 'declined' }); break;
+      case 'job.decline': if (is(job, 'offered') && !job.mandatory) Object.assign(job, { status: 'declined', at: e.at }); break;
+      case 'job.progress':
+        // a note on the way: how far along, and a comment. It changes nothing else.
+        if (is(job, 'accepted', 'redo')) {
+          const pct = Math.max(0, Math.min(100, Math.round(num(d.pct)))), note = str(d.note).slice(0, 1000);
+          job.progress = pct; job.updates = [...(job.updates || []), { at: e.at, pct, note }].slice(-50);
+        } break;
       case 'job.drop': if (is(job, 'accepted', 'redo') && !job.mandatory) set(job, { status: 'dropped' }); break;
       case 'job.submit': if (is(job, 'accepted', 'redo')) set(job, { status: 'submitted', note: str(d.note), sentAt: e.sent || e.at }); break;
       case 'job.extend':
@@ -119,6 +127,7 @@
       case 'job.log': return !job && (free || (!!item && item.repeat === 'adhoc'));
       case 'job.decline': return is(job, 'offered') && !job.mandatory;
       case 'job.drop': return is(job, 'accepted', 'redo') && !job.mandatory;
+      case 'job.progress': return is(job, 'accepted', 'redo');
       case 'job.submit': return is(job, 'accepted', 'redo') && !expired(job, e.at);
       case 'job.extend': return expired(job, e.at) && new Date(d.due) > new Date(e.at);
       case 'job.fail': return expired(job, e.at);

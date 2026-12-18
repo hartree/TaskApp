@@ -18,7 +18,7 @@ On each iPhone: open the address in Safari, tap Share > Add to Home Screen, then
 3. Worker: open the invitation. The folder appears in the worker's iCloud Drive.
 
 ## Who controls the data
-Only the owner's devices can change the record. A worker file holds requests only, and nothing counts until the owner approves it.
+Only the owner's devices can change the record. A worker file holds requests only, and nothing counts until the owner decides it. Some requests are decided for you when you import the worker's changes: taking on a task, declining one you offered, progress notes and worker-started timers. Finishing a task, failing it, giving it up, purchases, extensions and early lifts always wait for you.
 
 ## The files
 - **task-track-owner.txt:** saved by the owner. Its shared part (shared passphrase) is what workers read. Its private part (owner passphrase) holds your full state, including the penalty list, PINs and requests awaiting approval.
@@ -67,6 +67,17 @@ Late work without a deduction is only flagged. There are no notifications, so se
 ## Penalties (owner only)
 The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
 
+## Progress, starting and giving up tasks
+
+- **Starting:** when the worker takes on a task you do not need to approve it. Your phone records it when it imports their file. The points are always the price on your own list (including any special offer), whatever the worker's file says.
+- **Progress:** on a task in progress the worker taps **Update progress**, picks how far along they are (0 to 100%) and can add a comment. You see the bar and the latest comments on the task card, on your **Inbox** under the worker's name, with no approval. Their other phones see them after your next update.
+- **Giving up:** the worker taps **Give up** (not available on mandatory tasks) and you decide. **Approve** closes it with no penalty. **Approve with penalty** lets you deduct points, apply a saved restriction or a one-off one (name, what to do, how many hours), and add a note. The worker sees the deduction or the restriction after your next update.
+- **Ranking:** finished tasks are ranked, not graded: the button is **Rank**, with accuracy and completeness, and the points to award.
+
+## Names
+
+The owner sets both names under **Sync > Names and passwords > Edit names and colours**. Both phones then use them in place of the words "owner" and "worker": headings, messages and buttons that refer to a person. While the app is locked, or before first set-up, the plain words are shown instead. Things that are not a person keep their names, such as the owner file, the owner PIN and passphrases, and file names. The Rulebook is titled with the worker's name.
+
 ## Worker Rulebook
 The Rules tab holds themes (for example Cleaning) with items under each. Only the owner can add, edit or delete. Send an update for changes to reach the worker, who gets a read-only, searchable copy and lands on this screen when opening the app.
 
@@ -74,7 +85,7 @@ The Rules tab holds themes (for example Cleaning) with items under each. Only th
 ## Points
 - Award = full points x (accuracy % + completeness %) / 200, rounded. You can override it.
   Example: 20 points, 75% and 100%: 20 x 175 / 200 = 17.5, rounded to 18.
-- Ad hoc tasks can be done any number of times, and are available again as soon as one is marked done. Each is graded separately. When marking an ad hoc task (or "Something else") done, the worker can enter a number of times (up to 20). Each arrives as its own request, to be graded or turned down on its own.
+- Ad hoc tasks can be done any number of times, and are available again as soon as one is marked done. Each is ranked separately. When marking an ad hoc task (or "Something else") done, the worker can enter a number of times (up to 20). Each arrives as its own request, to be ranked or turned down on its own.
 - Weekly tasks reset on Monday. Pending purchases hold back points.
 - To pause a reward, tap **Make unavailable** and choose when it returns. It comes back by itself. Send an update so the worker sees it; both phones use their own clock.
 - Approving a purchase completes it. The worker is told when they next import your update, and the Rewards tab shows a badge until they tap **OK, got it**.
