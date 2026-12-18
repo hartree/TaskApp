@@ -34,7 +34,7 @@
   /* What a worker may ASK for. Nothing here counts until the owner decides. The owner's phone decides some of these
      itself on import (starting or declining a task, progress notes, worker-started timers); only finishing, failing,
      giving up, purchases, extensions and early lifts wait for the owner. */
-  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress'];
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'rule.break'];
   const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
     !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
@@ -52,7 +52,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'file', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'file', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -106,6 +106,12 @@
           job.progress = pct; job.updates = [...(job.updates || []), { at: e.at, pct, note }].slice(-50);
         } break;
       case 'job.drop': if (is(job, 'accepted', 'redo') && !job.mandatory) set(job, { status: 'dropped' }); break;
+      case 'rule.break': {
+        // the worker owns up to breaking a rule. It changes no points by itself: the owner chooses what, if anything, applies.
+        const rule = s.rules.get(d.ruleId);
+        if (rule && !rule.deleted && !s.breaks.some(b => b.id === str(d.breakId))) s.breaks.push({ id: str(d.breakId), ruleId: str(d.ruleId), title: rule.title, details: det(d.details), at: iso(e.sent || e.at, e.at), waiting: !!preview });
+        break;
+      }
       case 'job.submit': if (is(job, 'accepted', 'redo')) set(job, { status: 'submitted', note: str(d.note), sentAt: e.sent || e.at }); break;
       case 'job.extend':
         if (job && OPEN.includes(job.status)) set(job, preview ? { extension: str(d.due) } : { due: str(d.due), fined: undefined }); break;
@@ -145,6 +151,7 @@
       case 'job.decline': return is(job, 'offered') && !job.mandatory;
       case 'job.drop': return is(job, 'accepted', 'redo') && !job.mandatory;
       case 'job.progress': return is(job, 'accepted', 'redo');
+      case 'rule.break': { const rule = s.rules.get(d.ruleId); return !!rule && !rule.deleted && !!str(d.details).trim(); }
       case 'job.submit': return is(job, 'accepted', 'redo') && !expired(job, e.at);
       case 'job.extend': return expired(job, e.at) && new Date(d.due) > new Date(e.at);
       case 'job.fail': return expired(job, e.at);
@@ -206,7 +213,7 @@
         case 'hist.show': s.hiddenHist.delete(str(d.id)); break;
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
-        case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: str(d.restrId), deleted: !!d.deleted }); break;
+        case 'fine.save': { const ids = [...new Set((Array.isArray(d.restrIds) ? d.restrIds : [d.restrId]).map(str).filter(Boolean))]; s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: ids[0] || '', restrIds: ids, deleted: !!d.deleted }); break; }
         case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), secs: secsOf(d, 'secs', 'hours', 3600), deleted: !!d.deleted }); break;
         case 'restr.set': addRestr(s, d, e.at); break;
         case 'restr.go': { const r = s.restrs.get(d.id); if (r) r.released = true; break; }

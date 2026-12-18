@@ -79,12 +79,19 @@ const card = (title, badge, body, actions = '', cls = '') => `<article class="${
 const p = t => (t ? `<p>${esc(t)}</p>` : '');
 const section = (title, list, empty) => `<h2>${title}</h2>${list.length ? list.join('') : `<p class="empty">${empty}</p>`}`;
 
+/* A wrong PIN or passphrase: say so, clear that box and put the cursor back in it. The dialog stays open; Cancel closes it. */
+function wrong(el, name, msg) {
+  alert(msg);
+  const box = el.elements.namedItem(name); if (box) { box.value = ''; box.focus(); }
+  return false;
+}
 function form(title, fields, onOk, okLabel = 'Save') {
   const dlg = $('#dlg');
   dlg.innerHTML = `<form><h2>${esc(title)}</h2>${fields.map(f => {
     const v = f.value == null ? '' : f.value;
     if (f.type === 'note') return f.pre ? `<p class="pre">${esc(f.label)}</p>` : p(f.label);
     if (f.type === 'radios') return `<fieldset class="choices"><legend>${esc(f.label)}</legend>${f.options.map(([val, title, tag, sub]) => `<label class="choice"><input type="radio" name="${f.name}" value="${esc(val)}" required><span><b>${esc(title)}</b>${tag ? ` <b class="chip new">${esc(tag)}</b>` : ''}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`).join('')}</fieldset>`;
+    if (f.type === 'checks') return `<fieldset class="choices"><legend>${esc(f.label)}</legend>${f.options.length ? f.options.map(([val, t]) => `<label class="choice"><input type="checkbox" name="${f.name}" value="${esc(val)}"${(f.value || []).includes(val) ? ' checked' : ''}><span><b>${esc(t)}</b></span></label>`).join('') : '<p class="empty">None saved yet. Add them on the Restrictions tab.</p>'}</fieldset>`;
     if (f.type === 'select') return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map(([val, l]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
     if (f.type === 'textarea') return `<label>${esc(f.label)}<textarea name="${f.name}" rows="3"${f.required ? ' required' : ''}>${esc(v)}</textarea></label>`;
     if (f.type === 'password') return `<div class="pw"><label>${esc(f.label)}<input name="${f.name}" type="password"${f.digits ? ' inputmode="numeric" pattern="[0-9]*"' : ''} maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false"${f.required ? ' required' : ''}></label><button type="button" class="quiet" data-reveal="${f.name}" aria-pressed="false">Show</button></div>`;
@@ -92,9 +99,18 @@ function form(title, fields, onOk, okLabel = 'Save') {
     return `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || 'text'}" value="${esc(v)}"${extra}${f.required ? ' required' : ''}></label>`;
   }).join('')}<div class="actions"><button type="submit">${esc(okLabel)}</button><button type="button" class="quiet" data-close>Cancel</button></div></form>`;
   const el = dlg.querySelector('form');
+  /* A handler returns false to keep the dialog open (for example a wrong PIN, so it can be typed again), or a promise that
+     settles to false. It can call close() itself before carrying on; a dialog that has since been replaced is left alone. */
+  const close = () => { if (el.isConnected && dlg.open) dlg.close(); };
   el.onsubmit = ev => {
     ev.preventDefault();
-    if (onOk(Object.fromEntries(new FormData(el)), el) !== false) dlg.close();
+    const fd = new FormData(el), vals = Object.fromEntries(fd);
+    for (const f of fields) if (f.type === 'checks') vals[f.name] = fd.getAll(f.name);
+    const r = onOk(vals, el, close);
+    if (r && typeof r.then === 'function') {
+      const go = el.querySelector('[type=submit]'); if (go) go.disabled = true;
+      r.then(v => { if (v !== false) close(); }, e => console.error(e)).finally(() => { if (go) go.disabled = false; });
+    } else if (r !== false) close();
   };
   el.querySelectorAll('[data-reveal]').forEach(b => {
     b.onclick = () => {
@@ -139,12 +155,13 @@ function choosePassphrase(which, changing) {
       : 'This is the one ' + WRK() + ' knows. Use four or more random words, tell them face to face, and keep a note of it. It cannot be recovered.' },
     { name: 'a', label: 'Passphrase (12 characters or more)', type: 'password', required: true },
     { name: 'b', label: 'Type it again', type: 'password', required: true }
-  ], f => {
+  ], (f, el, close) => {
     if (f.a.trim().length < 12) { alert('Use at least 12 characters.'); return false; }
     if (f.a !== f.b) { alert('The two do not match.'); return false; }
-    (async () => {
-      if (changing && !(await pinOk(f.pin))) return alert('Wrong PIN. The passphrase has not changed.');
-      if (await samePassphrase(f.a, own ? secret : ownerSecret)) return alert('The owner and shared passphrases must be different.');
+    return (async () => {
+      if (changing && !(await pinOk(f.pin))) return wrong(el, 'pin', 'Wrong PIN. The passphrase has not changed.');
+      if (await samePassphrase(f.a, own ? secret : ownerSecret)) { alert('The owner and shared passphrases must be different.'); return false; }
+      close();
       await keep(await Crypt.derive(f.a, Crypt.newSalt()), which);
       if (!changing) return alert('Passphrase set. Now tap the button again.');
       db.savedMark = null; save(); render();
@@ -212,14 +229,13 @@ function unlockBox(text, saved, title, then) {
   if (saved && saved.salt === box.salt) {
     return Crypt.open(saved, box).then(m => then(m, saved), () => alert('This file is damaged or has been altered, so it was not imported.'));
   }
-  form(title, [{ name: 'a', label: 'Passphrase', type: 'password', required: true }], f => {
-    (async () => {
-      let k, m;
-      try { k = await Crypt.derive(f.a, box.salt); m = await Crypt.open(k, box); }
-      catch (e) { return alert('Wrong passphrase, or the file has been altered.'); }
-      then(m, k);
-    })();
-  }, 'Unlock');
+  form(title, [{ name: 'a', label: 'Passphrase', type: 'password', required: true }], (f, el, close) => (async () => {
+    let k, m;
+    try { k = await Crypt.derive(f.a, box.salt); m = await Crypt.open(k, box); }
+    catch (e) { return wrong(el, 'a', 'Wrong passphrase, or the file has been altered.'); }
+    close();
+    then(m, k);
+  })(), 'Unlock');
 }
 function receive(text, mode) {
   let box;
@@ -545,6 +561,17 @@ const acts = {
   reqLift: id => reqLift(id),
   delFine: id => { const x = S.fines.get(id); if (confirm(`Delete "${x.title}" from the list? Past deductions are kept.`)) emit('fine.save', { ...x, deleted: true }); },
   applyFine: id => applyPenalty(S.fines.get(id)),
+  ruleBreak: id => {
+    const r = S.rules.get(id);
+    form(`Tell ${OWN()} you broke: ${r.title}`, [
+      { type: 'note', label: `Owning up yourself can mean a smaller penalty, but it is ${OWN()}'s decision. Nothing changes until ${OWN()} has seen this.` },
+      { name: 'details', label: 'How was the rule broken?', type: 'textarea', required: true }
+    ], f => {
+      const details = f.details.trim();
+      if (!details) { alert('Say how the rule was broken, so ' + OWN() + ' can decide.'); return false; }
+      ask('rule.break', { breakId: uid(), ruleId: id, title: r.title, details: details.slice(0, 2000) });
+    }, 'Send to ' + OWN());
+  },
   breach: id => { const r = S.rules.get(id); applyPenalty(ruleFine(r), r); },
   penalty: id => {
     const j = S.jobs.get(id);
@@ -708,6 +735,34 @@ const acts = {
     const j = log ? { title: r.d.taskId ? S.items.get(r.d.taskId).title : r.d.title, points: r.d.points, fixedTitle: !!r.d.taskId } : S.jobs.get(r.d.jobId);
     gradeForm(j, (f, title) => { decide(r, true, log && title ? { d: { title } } : {}); emit('job.grade', { jobId: r.d.jobId, ...f }); }, log && !j.fixedTitle);
   },
+  reqBreak: id => {
+    const r = queued(id), rule = S.rules.get(r.d.ruleId), fine = ruleFine(rule), saved = [...S.restrList.values()].filter(x => !x.deleted), extra = fine ? fineRestrs(fine).filter(t => t.id !== fine.restrId) : [];
+    form(`Rule broken: ${r.d.title}`, [
+      { type: 'note', label: `${WRK()} says: ${r.d.details}${fine ? `\n\nPre-filled from the penalty linked to this rule (${fine.title}).` : ''}\n\nOwning up can earn a reduction. Choose points, a restriction, or both.`, pre: true },
+      { name: 'points', label: 'Points to deduct (0 for none)', type: 'number', value: fine && !fine.restrId ? fine.points : 0 },
+      { name: 'discount', label: 'Reduction for owning up (%, 0 for none)', type: 'number', value: 0 },
+      { name: 'restrId', label: 'Restriction to apply', type: 'select', value: fine && fine.restrId ? fine.restrId : '', options: [['', 'None'], ...saved.map(x => [x.id, x.title]), ['new', 'A one-off restriction (fill in below)']] },
+      ...(extra.length ? [{ name: 'more', label: 'Also applies (from the linked penalty)', type: 'checks', value: extra.map(t => t.id), options: extra.map(t => [t.id, t.title]) }] : []),
+      { name: 'title', label: 'One-off restriction name' },
+      { name: 'details', label: 'What ' + WRK() + ' must do or not do (one-off)', type: 'textarea' },
+      { name: 'duration', label: 'Restriction lasts (e.g. 2d 6h; blank = its saved length, 0 = until you lift it)', type: 'text' },
+      { name: 'note', label: 'Comment for ' + WRK() + ' (optional)', type: 'textarea' }
+    ], f => {
+      const n = Number(f.points || 0), pc = Number(f.discount || 0), pick = f.restrId || '', note = f.note.trim();
+      if (!Number.isInteger(n) || n < 0) { alert('Enter a whole number of points, 0 or more.'); return false; }
+      if (!Number.isInteger(pc) || pc < 0 || pc > 100) { alert('Enter the reduction as a whole percentage from 0 to 100.'); return false; }
+      let tpl = null, title = '', details = '';
+      if (pick === 'new') { title = f.title.trim(); details = f.details.trim(); if (!title) { alert('Enter a name for the one-off restriction.'); return false; } }
+      else if (pick) { tpl = S.restrList.get(pick); if (!tpl || tpl.deleted) { alert('That restriction has been deleted. Choose another.'); return false; } title = tpl.title; details = tpl.details; }
+      const secs = f.duration.trim() === '' ? (tpl && tpl.secs) || 0 : L.parseDuration(f.duration);
+      if (secs === null) { alert(DUR_HELP); return false; }
+      const take = Math.round(n * (100 - pc) / 100);   // the reduction comes off the points only; halves round up
+      decide(r, true);
+      if (take > 0) emit('adjust', { amount: -take, reason: `Broke rule: ${r.d.title}${pc ? ` (told ${OWN()} themselves: ${n} pts less ${pc}% = ${take} pts)` : ''}${note ? ` (${note})` : ''}` });
+      for (const t of (f.more || []).map(id => S.restrList.get(id)).filter(t => t && !t.deleted)) { const s0 = new Date(); emit('restr.set', { id: uid(), title: t.title, details: t.details, note, start: s0.toISOString(), end: t.secs > 0 ? new Date(+s0 + t.secs * 1000).toISOString() : '', oneOff: false }); }
+      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details, note, start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: pick === 'new' }); }
+    }, 'Apply');
+  },
   reqDrop: id => {
     const r = queued(id), j = S.jobs.get(r.d.jobId), saved = [...S.restrList.values()].filter(x => !x.deleted);
     form(`Gave up: ${j.title}`, [
@@ -749,34 +804,33 @@ const acts = {
     { type: 'note', label: "This replaces your points, history, tasks and rewards with " + OWN() + "'s copy. Choose their latest file, task-track-owner.txt." },
     { name: 'w', label: 'Requests not yet decided', type: 'select', options: [['keep', 'Keep those that still apply'], ['drop', 'Remove them all']] }
   ], f => { pickFile('reconcile-' + f.w); }, 'Choose file'),
-  changePin: () => form('Change owner PIN', [{ name: 'old', label: 'Current PIN', type: 'password', digits: true, required: true }, ...newPinFields], f => {
+  changePin: () => form('Change owner PIN', [{ name: 'old', label: 'Current PIN', type: 'password', digits: true, required: true }, ...newPinFields], (f, el, close) => {
     if (!checkNewPin(f)) return false;
-    pinOk(f.old).then(async ok => {
-      if (!ok) return alert('Wrong current PIN. It has not changed.');
-      await setPin(f.a); alert('PIN changed.');
+    return pinOk(f.old).then(async ok => {
+      if (!ok) return wrong(el, 'old', 'Wrong current PIN. It has not changed.');
+      close(); await setPin(f.a); alert('PIN changed.');
     });
   }, 'Change PIN'),
   changePass: () => choosePassphrase('key', true),
   changeOwnerPass: () => choosePassphrase('owner', true),
   joinOwner: () => pickFile('owner'), joinOwnerPaste: () => pasteBox('owner'),
-  recoveryCode: () => form('New recovery code', [{ name: 'pin', label: 'Your owner PIN', type: 'password', digits: true, required: true }], f => {
-    pinOk(f.pin).then(ok => { if (!ok) return alert('Wrong PIN.'); setTimeout(newRecoveryCode, 0); });
-  }, 'Show new code'),
+  recoveryCode: () => form('New recovery code', [{ name: 'pin', label: 'Your owner PIN', type: 'password', digits: true, required: true }], (f, el, close) => pinOk(f.pin).then(ok => { if (!ok) return wrong(el, 'pin', 'Wrong PIN.'); close(); setTimeout(newRecoveryCode, 0); }), 'Show new code'),
   forgotPin: () => {
     if (!db.recovery) return alert('No recovery code was set up on this phone. Without the PIN, the only way is to change it on another of your devices, save the owner file and load it here.');
-    form('Reset owner PIN', [{ name: 'code', label: 'Recovery code', required: true }, ...newPinFields], f => {
+    form('Reset owner PIN', [{ name: 'code', label: 'Recovery code', required: true }, ...newPinFields], (f, el, close) => {
       if (!checkNewPin(f)) return false;
-      pinHash(tidy(f.code), db.recovery.salt).then(async h => {
-        if (h !== db.recovery.hash) return alert('That recovery code is not right.');
+      return pinHash(tidy(f.code), db.recovery.salt).then(async h => {
+        if (h !== db.recovery.hash) return wrong(el, 'code', 'That recovery code is not right.');
+        close();
         await setPin(f.a); unlocked = true; lastActive = Date.now(); render();
         alert('PIN reset. That code is now used up, so here is a new one.');
         newRecoveryCode();
       });
     }, 'Reset PIN');
   },
-  unlock: () => form('Enter your PIN', [{ name: 'pin', label: 'PIN', type: 'password', digits: true, required: true }], f => {
+  unlock: () => form('Enter your PIN', [{ name: 'pin', label: 'PIN', type: 'password', digits: true, required: true }], (f, el, close) => {
     const want = currentPin();
-    pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return alert('Wrong PIN.'); unlocked = true; lastActive = Date.now(); render(); });
+    return pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return wrong(el, 'pin', 'Wrong PIN.'); close(); unlocked = true; lastActive = Date.now(); render(); });
   }, 'Unlock'),
   names: () => {
     const opts = Object.entries(L.COLOURS).map(([id, c]) => [id, c.name]), saveOpts = [['file', 'Save a file'], ['copy', 'Copy the changes as text']];
@@ -801,10 +855,11 @@ const acts = {
     { name: 'what', label: 'Action', type: 'select', options: [['set', 'Set a new PIN'], ['remove', 'Remove the PIN']] },
     { name: 'a', label: WRK() + "'s new PIN (6 or more digits)", type: 'password', digits: true },
     { name: 'b', label: 'Type it again', type: 'password', digits: true }
-  ], f => {
+  ], (f, el, close) => {
     if (f.what === 'set' && !checkNewPin(f)) return false;
-    (async () => {
-      if (!(await pinOk(f.own))) return alert('Wrong owner PIN. Nothing has changed.');
+    return (async () => {
+      if (!(await pinOk(f.own))) return wrong(el, 'own', 'Wrong owner PIN. Nothing has changed.');
+      close();
       const salt = uid();
       emit('workerpin.set', f.what === 'set' ? { salt, hash: await pinHash(f.a, salt) } : {});
       alert(`Saved. Send an update so it takes effect on ${S.workerName}'s phone.`);
@@ -980,7 +1035,7 @@ function describe(r) {
   const d = r.d, job = S.jobs.get(d.jobId), buy = S.buys.get(d.buyId), item = S.items.get(d.taskId);
   const task = (item && item.title) || (job && job.title) || d.title || queuedTitle(d.jobId) || 'a task';
   const reward = (buy && buy.title) || d.title || 'a reward';
-  return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.progress': `Progress: ${task}`, 'job.log': `Done: ${task}`,
+  return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.progress': `Progress: ${task}`, 'rule.break': `Broke a rule: ${d.title || 'a rule'}`, 'job.log': `Done: ${task}`,
     'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}`, 'item.start': `Start timer: ${(S.jobs.get(d.jobId) || S.buys.get(d.buyId) || {}).title || 'item'}`, 'restr.lift': `Lift early: ${(S.restrs.get(d.restrId) || {}).title || 'restriction'}` }[r.type] + count;
 }
 function queuedTitle(jobId) {
@@ -1007,6 +1062,7 @@ function requestCard(r, n) {
   else if (!ok && /^buy\.(request|agree)$/.test(r.type) && L.locked(S, r.at)) { body += p('Asked during penalty mode.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok && r.type === 'restr.lift') { body += p('The restriction has already ended, or the offer no longer works (for example, not enough points).'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok) { const h = r.type === 'buy.request' && L.held(S, d.rewardId, r.at); body += p(h ? `Asked while this reward was unavailable (until ${when(h.until)}).` : 'This no longer matches your list.'); a = btn('Dismiss', 'reqReject', r.id, 'quiet'); }
+  else if (r.type === 'rule.break') { const rule = S.rules.get(d.ruleId), f = ruleFine(rule); body += `<p class="pre"><b>How:</b> ${esc(d.details)}</p>` + (f ? p(`Linked penalty: ${f.title} (${f.restrId ? fineKind(f) : '\u2212' + pts(f.points)})`) : ''); a = btn('Choose what applies', 'reqBreak', r.id) + btn('No penalty', 'reqApprove', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (r.type === 'job.drop') a = btn('Approve', 'reqApprove', r.id) + btn('Approve with penalty', 'reqDrop', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'job.submit') a = btn('Rank', 'reqGrade', r.id) + btn('Redo', 'reqRedo', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'job.log') a = btn('Amend and rank', 'reqGrade', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
@@ -1053,11 +1109,16 @@ function penaltyCard(j) {
 }
 const themes = () => [...S.themes.values()].filter(t => !t.deleted);
 const rulesIn = id => [...S.rules.values()].filter(r => r.themeId === id && !r.deleted);
+/* What the worker has already told the owner about a rule, newest first. */
+function breakReports(r) {
+  const list = (S.breaks || []).filter(b => b.ruleId === r.id).slice(-3).reverse();
+  return list.map(b => `<p class="due">${b.waiting ? `You told ${esc(OWN())} on ${esc(when(b.at))}. Waiting for ${esc(OWN())} to decide.` : `You told ${esc(OWN())} on ${esc(when(b.at))}. ${esc(OWN())} has dealt with it.`}</p>`).join('');
+}
 function rulebook() {
   const owner = db.role === 'owner';
   const body = themes().map(t => `<section class="theme" data-theme-title="${esc(t.title.toLowerCase())}"><h2>${esc(t.title)}</h2>
     ${owner ? `<div class="actions">${btn('Add item', 'newRule', t.id)}${btn('Rename', 'editTheme', t.id, 'quiet')}${btn('Delete theme', 'delTheme', t.id, 'quiet')}</div>` : ''}
-    ${rulesIn(t.id).map(r => `<article class="rule" data-text="${esc((r.title + ' ' + r.text).toLowerCase())}"><h3>${esc(r.title)}</h3><p class="pre">${esc(r.text)}</p>${owner ? ruleActions(r) : (r.warn ? `<p class="late">Break this and lose ${pts(r.warn)}</p>` : r.warnR ? '<p class="late">Break this and a restriction may apply</p>' : '')}</article>`).join('') || '<p class="empty none">No items yet.</p>'}</section>`).join('');
+    ${rulesIn(t.id).map(r => `<article class="rule" data-text="${esc((r.title + ' ' + r.text).toLowerCase())}"><h3>${esc(r.title)}</h3><p class="pre">${esc(r.text)}</p>${owner ? ruleActions(r) : breakReports(r) + (r.warn ? `<p class="late">Break this and lose ${pts(r.warn)}</p>` : r.warnR ? '<p class="late">Break this and a restriction may apply</p>' : '') + `<div class="actions">${btn('Tell ' + OWN() + ' I broke this', 'ruleBreak', r.id, 'quiet')}</div>`}</article>`).join('') || '<p class="empty none">No items yet.</p>'}</section>`).join('');
   return `<h2 class="title">${esc(WRK())}'s Rulebook</h2>
     ${searchBox('rules')}
     ${owner ? `<div class="stack">${btn('New theme', 'newTheme')}</div>` : ''}
@@ -1099,7 +1160,7 @@ function ruleForm(themeId, id) {
     { name: 'themeId', label: 'Theme', type: 'select', value: r.themeId, options: themes().map(t => [t.id, t.title]) },
     { name: 'title', label: 'Title', value: r.title, required: true },
     { name: 'text', label: 'Rules and requirements (up to 5,000 characters)', type: 'textarea', value: r.text, required: true },
-    { name: 'fineId', label: 'Penalty if broken (optional, only you see this)', type: 'select', value: ruleFine(r) ? r.fineId : '', options: [['', 'None'], ...fines().map(f => [f.id, f.restrId ? `${f.title} (restriction)` : `${f.title} (\u2212${pts(f.points)})`])] },
+    { name: 'fineId', label: 'Penalty if broken (optional, only you see this)', type: 'select', value: ruleFine(r) ? r.fineId : '', options: [['', 'None'], ...fines().map(f => [f.id, f.restrId ? `${f.title} (${fineKind(f)})` : `${f.title} (\u2212${pts(f.points)})`])] },
     ...(fines().length ? [] : [{ type: 'note', label: 'To choose one, first add it on the Penalties tab.' }])
   ], f => {
     if (!f.title.trim() || !f.text.trim()) return false;
@@ -1112,7 +1173,7 @@ function ruleForm(themeId, id) {
 const ruleFine = r => { const f = r && S.fines.get(r.fineId); return f && !f.deleted ? f : null; };
 function ruleActions(r) {
   const f = ruleFine(r);
-  return `${f ? `<p class="due">If broken: ${esc(f.title)} (${f.restrId ? 'restriction' : `\u2212${pts(f.points)}`})</p>` : ''}<div class="actions">${f ? btn('Apply penalty', 'breach', r.id) : ''}${btn('Edit', 'editRule', r.id, 'quiet')}${btn('Delete', 'delRule', r.id, 'quiet')}</div>`;
+  return `${f ? `<p class="due">If broken: ${esc(f.title)} (${f.restrId ? fineKind(f) : `\u2212${pts(f.points)}`})</p>` : ''}<div class="actions">${f ? btn('Apply penalty', 'breach', r.id) : ''}${btn('Edit', 'editRule', r.id, 'quiet')}${btn('Delete', 'delRule', r.id, 'quiet')}</div>`;
 }
 /* The worker is told only the number of points. Bring it up to date before sharing,
    in case the linked penalty has since been changed or deleted. */
@@ -1124,10 +1185,10 @@ function syncWarnings() {
 }
 /* Take a penalty off the worker's points, after a confirming form. */
 function applyPenalty(x, rule) {
-  if (x.restrId) {
-    const tpl = S.restrList.get(x.restrId);
-    if (!tpl || tpl.deleted) return alert('The restriction for this penalty has been deleted. Edit the penalty to choose another.');
-    return startRestriction(tpl, { rule, penalty: x });
+  if (x.restrIds && x.restrIds.length) {
+    const tpls = fineRestrs(x);
+    if (!tpls.length) return alert('The restrictions for this penalty have been deleted. Edit the penalty to choose others.');
+    return tpls.length === 1 ? startRestriction(tpls[0], { rule, penalty: x }) : startRestrictions(tpls, { rule, penalty: x });
   }
   form(`Apply: ${x.title}`, [
     { type: 'note', label: `${rule ? `Rule broken: ${rule.title}. ` : ''}${pts(x.points)} will be deducted from ${S.workerName}. Balance now: ${S.balance}.` },
@@ -1272,6 +1333,18 @@ function restrTplForm(id) {
   });
 }
 /* Start a restriction now or later: from the saved list, from a penalty, or as a one-off. */
+/* Start several saved restrictions together (a penalty with more than one). Each keeps its own details and saved length. */
+function startRestrictions(tpls, ctx) {
+  form(`Apply: ${ctx.penalty.title}`, [
+    { type: 'note', label: `${ctx.rule ? `Rule broken: ${ctx.rule.title}. ` : ''}No points are deducted. ${S.workerName} sees all ${tpls.length} restrictions and the time left on each: ${tpls.map(t => t.title).join(', ')}.` },
+    { name: 'start', label: 'Starts at (leave blank to start now)', type: 'datetime-local' },
+    { name: 'note', label: 'Comment for ' + WRK() + ' (optional, shown with each restriction)', type: 'textarea' }
+  ], f => {
+    if (f.start && new Date(f.start) < new Date(Date.now() - 60000)) { alert('That start time has passed. Leave it blank to start now.'); return false; }
+    const start = f.start ? new Date(f.start) : new Date(), note = f.note.trim();
+    for (const t of tpls) emit('restr.set', { id: uid(), title: t.title, details: t.details, note, start: start.toISOString(), end: t.secs > 0 ? new Date(+start + t.secs * 1000).toISOString() : '', oneOff: false });
+  }, `Start ${tpls.length} restrictions`);
+}
 function startRestriction(tpl, ctx = {}) {
   form(ctx.oneOff ? 'One-off restriction' : `Start: ${tpl.title}`, [
     ...(ctx.oneOff ? [{ name: 'title', label: 'Restriction', required: true }] : []),
@@ -1346,8 +1419,10 @@ function releaseDue() {
 
 /* ---------- penalties (owner only) ---------- */
 const fines = () => [...S.fines.values()].filter(f => !f.deleted);
+const fineRestrs = f => ((f && f.restrIds) || []).map(id => S.restrList.get(id)).filter(r => r && !r.deleted);
+const fineKind = f => f.restrIds && f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'restriction';
 function penaltiesScreen() {
-  const cardOf = f => card(f.title, f.restrId ? 'Restriction' : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${esc((S.restrList.get(f.restrId) || {}).title || 'a deleted restriction')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
+  const cardOf = f => card(f.title, f.restrId ? (f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'Restriction') : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${f.restrIds.map(id => esc((S.restrList.get(id) || {}).title || 'a deleted restriction')).join(', ')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
   const on = L.locked(S, new Date());
   const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards.`) : ''}
     <button type="button" role="switch" aria-checked="${!!on}" class="switch" data-act="penaltyMode" data-id=""><span>Penalty mode</span><b>${on ? 'On' : 'Off'}</b></button>
@@ -1362,14 +1437,15 @@ function fineForm(id) {
     { name: 'title', label: 'Penalty', value: x.title, required: true },
     { name: 'kind', label: 'What happens', type: 'select', value: x.restrId ? 'restriction' : 'points', options: [['points', 'Deduct points'], ['restriction', 'Apply a restriction (no points taken)']] },
     { name: 'points', label: 'Points to deduct (if deducting points)', type: 'number', value: x.points },
-    { name: 'restrId', label: 'Restriction to apply (if applying one)', type: 'select', value: x.restrId || '', options: [['', 'None saved yet'], ...restrList().map(r => [r.id, r.title])] },
+    { name: 'restrIds', label: 'Restrictions to apply (tick one or more, if applying)', type: 'checks', value: x.restrIds || [], options: restrList().map(r => [r.id, r.title]) },
     ...groupFields(fines(), x.group)
   ], f => {
     const n = Number(f.points || 0), rs = f.kind === 'restriction';
     if (!f.title.trim()) { alert('Enter a name.'); return false; }
-    if (rs && !restrList().some(r => r.id === f.restrId)) { alert('Choose a saved restriction. You can add one on the Restrictions tab.'); return false; }
+    const ids = f.restrIds.filter(id => restrList().some(r => r.id === id));
+    if (rs && !ids.length) { alert('Tick at least one saved restriction. You can add them on the Restrictions tab.'); return false; }
     if (!rs && (!Number.isInteger(n) || n < 1)) { alert('Enter a whole number of points, 1 or more.'); return false; }
-    emit('fine.save', { id: id || uid(), title: f.title.trim(), points: rs ? 0 : n, restrId: rs ? f.restrId : '', group: pickGroup(f, fines()) });
+    emit('fine.save', { id: id || uid(), title: f.title.trim(), points: rs ? 0 : n, restrId: rs ? ids[0] : '', restrIds: rs ? ids : [], group: pickGroup(f, fines()) });
   });
 }
 
@@ -1396,6 +1472,11 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 66, title: 'Penalties with several restrictions', items: [['new', 'owner', 'A penalty can now apply more than one restriction. In New penalty or Edit, choose Apply a restriction and tick as many saved restrictions as you like. Applying it starts them all together, each with its own saved length, and you can add one comment for ' + WRK() + '. A rule linked to such a penalty fills in the first restriction and ticks the rest when ' + WRK() + ' tells you it was broken. Penalties made before this update keep their single restriction.']] },
+  { v: 65, title: 'Restrictions pill is red', items: [['change', 'both', 'The padlock in the header that shows active restrictions is now bright red with a white icon and number, with a white outline, so it stands out clearly on any app colour.']] },
+  { v: 64, title: 'Wrong PIN keeps the box open', items: [['fix', 'both', 'Typing a wrong PIN or passphrase no longer closes its box. A message says it was wrong, the box is cleared with the cursor back in it, and you can type it again. Tap Cancel to close the box.']] },
+  { v: 63, title: 'Tell about a broken rule', items: [['new', 'worker', 'Each rule in the Rulebook now has a button to tell ' + OWN() + ' that you broke it. Say how it happened. Nothing changes until ' + OWN() + ' has looked at it and decided. Owning up yourself can mean a smaller penalty, but that is up to ' + OWN() + '. The rule shows when you have told ' + OWN() + '.'], ['new', 'owner', WRK() + ' can now tell you that a rule was broken, with details of how, from the Rulebook. It arrives in your Inbox: choose points, a restriction or both, with the linked penalty filled in for you, and a percentage reduction for owning up. You can also approve it with no penalty or turn it down. The points deducted and the reduction are shown to ' + WRK() + ' in their history.']] },
+  { v: 62, title: 'Links to pick your page', items: [['new', 'both', 'The first screen, before a phone is set up, now has a link to each role page, with its icon. Open your own page first, then tap Share > Add to Home Screen, and the icon on your Home Screen matches. The links are not shown once the app is on the Home Screen.']] },
   { v: 61, title: 'A Home Screen icon for each role', items: [['new', 'owner', 'The app can now have its own Home Screen icon for your role: a white padlock on red. Open the app address with ?as=owner on the end in Safari, then tap Share > Add to Home Screen. An icon you have already added keeps its old picture, because iPhones cannot change it. To swap it you would have to remove the app and set it up again, which erases the data on this phone, so save your owner file first.'], ['new', 'worker', 'The app can now have its own Home Screen icon for your role: a green tick on a white star, on blue. Open the app address with ?as=worker on the end in Safari, then tap Share > Add to Home Screen. An icon you have already added keeps its old picture, because iPhones cannot change it. To swap it you would have to remove the app and set it up again, which erases the data on this phone.']] },
   { v: 60, title: 'Simpler badge and header', items: [['change', 'both', 'The number on the Home Screen icon now shows only your unsaved changes while there are any, instead of adding them to tasks in progress and running timers. Once everything is saved it goes back to counting tasks in progress and timers.'], ['change', 'worker', 'The red banner about active restrictions on the other tabs has gone, because the padlock in the header already shows how many are active. Tap it to open Restrictions.']] },
   { v: 59, title: 'Comments on restrictions', items: [['new', 'owner', 'When you start a restriction you can now add a comment for ' + WRK() + ' as well as the details of what they must do. For a saved restriction the details are filled in and you can add to them. You can also edit the comment while it runs, and it also works when approving a give-up with a restriction.'], ['new', 'worker', 'A restriction can now come with a comment from ' + OWN() + ', shown under what you must do.']] },
@@ -1501,6 +1582,14 @@ const screens = {
   }
 };
 
+/* The start page's links to the two role pages, so the right icon is picked before Add to Home Screen. Not shown once the app is already on the Home Screen. */
+function homeLinks() {
+  let standalone = false; try { standalone = !!(navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)); } catch (e) {}
+  if (standalone) return '';
+  const m = /[?&]as=(owner|worker)(&|$)/.exec(location.search), here = m ? m[1] : '';
+  const link = (role, label, what) => `<a class="homelink" href="./?as=${role}"${here === role ? ' aria-current="page"' : ''}><img src="icon-${role}-180.png" alt="" width="48" height="48"><span><b>${label}</b><small>${here === role ? 'You are on this page. Now Share, then Add to Home Screen.' : what}</small></span></a>`;
+  return `<section class="homelinks"><h2>Adding this to your Home Screen?</h2><p>Open your own page first, so the icon matches, then tap Share and Add to Home Screen. Skip this if it is already there.</p>${link('owner', 'Owner page', 'Padlock on red')}${link('worker', 'Worker page', 'Tick on a star, on blue')}</section>`;
+}
 /* Once the role is known, the page offers the matching Home Screen icon and remembers it, so adding the app to the Home Screen from Safari gets the right one. */
 let iconRole = '';
 function roleIcons() {
@@ -1517,7 +1606,7 @@ function render() {
     applyTheme();
     $('header').innerHTML = '<h1>Task Track</h1>';
     $('nav').innerHTML = '';
-    $('main').innerHTML = `<p>Tasks earn points, points buy rewards. Who uses this phone?</p>
+    $('main').innerHTML = `<p>Tasks earn points, points buy rewards. Who uses this phone?</p>${homeLinks()}
       <h2>Owner</h2><div class="stack">${btn('Set up as owner', 'startOwner')}</div>
       <p>Already set up on another device? Save the owner file there, then:</p><div class="stack">${fileBtn('Add this owner device', 'owner', 'quiet')}${btn('Paste owner file text', 'joinOwnerPaste', '', 'quiet')}</div>
       <h2>Using a server?</h2><div class="stack">${btn('Connect to server', 'connect', '', 'quiet')}</div>

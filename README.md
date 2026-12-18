@@ -68,6 +68,7 @@ Late work without a deduction is only flagged. There are no notifications, so se
 
 ## Penalties (owner only)
 The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
+A penalty can apply points or one or more saved restrictions (tick as many as you like in the penalty form). Applying one with several restrictions starts them all together, each for its own saved length, with an optional start time and one comment for the worker. If a rule is linked to such a penalty, the owner's form for a rule the worker says was broken fills in the first restriction and ticks the others.
 
 ## Typing a length of time
 
@@ -137,11 +138,16 @@ Each role has its own icon: the owner's is a white padlock on red, the worker's 
 - **Owner:** in Safari open `https://your-address/?as=owner`, then Share > **Add to Home Screen**.
 - **Worker:** open `https://your-address/?as=worker`, then Share > **Add to Home Screen**.
 
+The first screen of a phone that is not set up yet has a link to each role page, with its icon, so you can tap the right one and then Share > **Add to Home Screen**. The links are hidden inside the Home Screen app.
+
 The icon opens the app at that same address, so it keeps the role's icon and works offline as before. Without the `?as=` ending the grey-green default icon is used, and Safari also remembers the role once a phone has been set up.
 
 **An icon you already added cannot change.** iPhones keep the old picture, and the only way to swap it is to remove the app and add it again, which erases the data held by the Home Screen app on that phone. Before you do, make sure everything is saved: on the owner's phone **Save owner file** (or check the server sync is up to date) and keep your owner passphrase, shared passphrase and PIN; on the worker's phone send any waiting requests. Then add it again with the right address and set it up from the owner file as before. If you would rather not risk that, keep the old icon: nothing else about the app is affected.
 
 The icon pictures are drawn from `icons-src/` and made by `node tools/make-icons.js`.
+
+## Wrong PIN or passphrase
+A wrong PIN or passphrase does not close its box. You get a message, the box is cleared with the cursor back in it, and anything else you typed (such as a new PIN) is kept. Type it again, or tap **Cancel** to close the box.
 
 ## Icon badge
 **Sync > Icon badge** puts a number on the app icon. While this phone has changes that have not been saved or sent yet, it shows how many (the same count as the red number on the Sync tab) and nothing else. Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you; saving the owner file, sending your update or a server sync clears that part. Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
@@ -160,6 +166,12 @@ A floppy-disk icon sits at the top of every screen, to the left of the restricti
 - **Choosing which (owner):** in Sync > Names and passwords > Edit names and colours, **Save button, without a server** is set separately for your phone and the worker's. The worker's phone follows your choice after your next update. The default is to save a file.
 - **Where else the number shows:** the red number on the Sync tab and the Home Screen icon badge use the same count.
 
+## Telling about a broken rule
+- Each rule in the worker's Rulebook has a **Tell [owner] I broke this** button. The worker says how it was broken, and it goes to the owner's Inbox as **Broke a rule**. Nothing changes until the owner decides, and the worker sees the rule marked as told.
+- The owner taps **Choose what applies**. The form shows what the worker wrote and is pre-filled from the penalty linked to the rule (points or a restriction). Change the points, add a **Reduction for owning up** (a whole percentage, taken off the points; halves round up), choose or write a restriction, and add a comment. Examples: 10 points less 25% is 7.5, which rounds to 8; 10 points less 100% is 0.
+- **No penalty** approves it with nothing applied. **Turn down** dismisses it, with an optional reason the worker sees.
+- The worker's history line shows the working, for example "Broke rule: Wash up (told Sam themselves: 10 pts less 25% = 8 pts)", and any restriction starts as usual.
+
 ## Restrictions
 - When you start a restriction (saved, one-off or from a give-up) you can add details of what is required and a separate comment for the worker. For a saved restriction the details are filled in and can be added to. The comment shows on both phones under the details, and can be edited while the restriction runs, or before a scheduled one starts.
 A restriction takes no points. It asks the worker to do, or not do, something for a while (for example "No phone this evening").
@@ -168,7 +180,7 @@ A restriction takes no points. It asks the worker to do, or not do, something fo
 - **Penalties:** a penalty can now either deduct points or apply a restriction. Choose **What happens** when you add or edit it. **Apply** starts the restriction (you can set when) and takes no points. Linked to a rule, the worker sees "Break this and a restriction may apply".
 - **Worker:** a **Restrictions** tab (with a red count) and a red notice on other tabs show what is active, with the time left. They cannot dismiss one.
 - **Lifting early:** the worker taps **Ask to lift early** and offers either points or a different restriction in words, with its own end time. It arrives in your Inbox. **Approve** ends the restriction (and takes the points, or starts the new one-off restriction). **Amend** lets you change the points, the wording or the end time first. **Turn down** changes nothing and tells the worker, with your reason.
-- While any restriction is active, a padlock with the number of active restrictions shows in the header bar on both phones. Tap it to open the Restrictions tab. Scheduled ones that have not started are not counted.
+- While any restriction is active, a padlock with the number of active restrictions shows in the header bar on both phones. Tap it to open the Restrictions tab. Scheduled ones that have not started are not counted. The pill is bright red with a white padlock and number and a white outline, so it is easy to spot.
 
 ## Penalty mode
 - On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off.
