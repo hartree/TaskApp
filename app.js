@@ -410,7 +410,11 @@ function itemForm(kind, id, preset, after) {
     { name: 'title', label: 'Name', value: i.title, required: true },
     { name: 'details', label: task ? 'What does "done properly" look like?' : 'Details', type: 'textarea', value: i.details },
     { name: 'points', label: task ? 'Points earned' : 'Points cost', type: 'number', value: i.points, required: true },
-    { name: 'repeat', label: 'How often', type: 'select', value: i.repeat || 'once', options: repeatOptions(kind) },
+    { name: 'repeat', label: 'How often', type: 'select', value: task && L.needs(i) > 1 ? 'custom' : i.repeat || 'once', options: task ? [...repeatOptions(kind), ['custom', 'Custom (several times in a period)']] : repeatOptions(kind) },
+    ...(task ? [
+      { name: 'reps', label: 'Custom: how many times is it needed (1 to 99)?', type: 'number', value: L.needs(i) > 1 ? L.needs(i) : 2 },
+      { name: 'per', label: 'Custom: in each', type: 'select', value: REPEATING_FOR_CUSTOM.includes(i.repeat) ? i.repeat : 'weekly', options: [['daily', 'Day'], ['weekly', 'Week (Monday to Sunday)'], ['monthly', 'Month']] }
+    ] : []),
     { name: 'duration', label: 'Timer length (optional, e.g. 1h 30m; blank = no timer)', type: 'text', value: L.fmtDuration(i.secs || 0) },
     { name: 'mode', label: 'When does the timer start?', type: 'select', value: i.mode || 'worker', options: [['worker', `${S.workerName} chooses when to start it`], ['fixed', 'At a fixed time of day']] },
     { name: 'fixedAt', label: 'Fixed start time (only if fixed)', type: 'time', value: i.fixedAt || '' },
@@ -419,8 +423,14 @@ function itemForm(kind, id, preset, after) {
     const secs = L.parseDuration(f.duration);
     if (secs === null) { alert(DUR_HELP + ' Or leave it blank for no timer.'); return false; }
     if (secs > 0 && f.mode === 'fixed' && !f.fixedAt) { alert('Choose the fixed start time, or let ' + WRK() + ' choose.'); return false; }
+    let repeat = f.repeat, reps = 1;
+    if (task && repeat === 'custom') {
+      reps = Number(f.reps);
+      if (!Number.isInteger(reps) || reps < 1 || reps > 99) { alert('Say how many times it is needed, as a whole number from 1 to 99.'); return false; }
+      repeat = f.per;
+    }
     if (after) after();
-    emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat: f.repeat, secs, minutes: Math.ceil(secs / 60), mode: f.mode, fixedAt: secs > 0 && f.mode === 'fixed' ? f.fixedAt : '', group: pickGroup(f, items(kind)) });
+    emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat, times: reps, secs, minutes: Math.ceil(secs / 60), mode: f.mode, fixedAt: secs > 0 && f.mode === 'fixed' ? f.fixedAt : '', group: pickGroup(f, items(kind)) });
   });
 }
 function gradeForm(j, done, editTitle) {
@@ -599,6 +609,8 @@ const acts = {
   newRule: id => ruleForm(id), editRule: id => ruleForm(null, id),
   delRule: id => { const r = S.rules.get(id); if (confirm(`Delete "${r.title}"?`)) emit('rule.save', { ...r, deleted: true }); },
   tab: id => { tab = id; render(); window.scrollTo(0, 0); },
+  dueGo: id => { taskFilter = id; tab = 'Tasks'; render(); window.scrollTo(0, 0); },
+  taskFilter: id => { taskFilter = taskFilter === id ? '' : id; render(); },
   newTask: () => itemForm('task'), newReward: () => itemForm('reward'),
   edit: id => itemForm(S.items.get(id).kind, id),
   archive: id => { const i = S.items.get(id); if (confirm(`Remove "${i.title}" from the list? Past history is kept.`)) emit('item.save', { ...i, archived: true }); },
@@ -741,7 +753,11 @@ const acts = {
       if (!i && !f.title.trim()) { alert('Say what you did.'); return false; }
       const n = times(f);
       if (!n) return false;
-      if (n > 1 && i && i.repeat !== 'adhoc') { alert('Only ad hoc tasks and "Something else" can be done more than once.'); return false; }
+      if (n > 1 && i && i.repeat !== 'adhoc') {
+        const room = L.remaining(S, i, new Date());   // a task wanted several times a period can be logged up to that many times
+        if (L.needs(i) < 2) { alert('Only ad hoc tasks, tasks wanted several times and "Something else" can be done more than once.'); return false; }
+        if (n > room) { alert(`${i.title} is only needed ${room} more time${room === 1 ? '' : 's'} ${PERIOD[i.repeat][0]}.`); return false; }
+      }
       for (let k = 1; k <= n; k++) ask('job.log', { jobId: uid(), taskId: i ? i.id : null, title: f.title.trim(), points: i ? L.price(S, i, today()).points : 0, period: i ? L.periodKey(i.repeat, new Date()) : '', note: f.note, ...(n > 1 ? { n: k, of: n } : {}) });
     }, 'Submit');
   },
@@ -928,7 +944,7 @@ const acts = {
     open.sort((a, b) => (b.pts >= short) - (a.pts >= short) || (b.pts >= short ? a.pts - b.pts : b.pts - a.pts) || a.t.title.localeCompare(b.t.title));
     form(`Earn points for ${r.title}`, [
       { type: 'note', label: `You need ${pts(short)} more (${r.title} costs ${pts(cost)}; you have ${pts(S.balance - S.reserved)} free). Points arrive once ${OWN()} has ranked the work, so it may take more than one task.` },
-      { name: 'task', label: 'Choose a task to take on', type: 'radios', options: open.slice(0, 20).map(({ t, pts: p }) => [t.id, t.title, p >= short ? 'Enough on its own' : '', `+${pts(p)} \u00b7 ${howOften[t.repeat] || 'One-off'}${t.secs ? ' \u00b7 timer ' + dur(t) : ''}${t.details ? ' \u00b7 ' + t.details.slice(0, 80) : ''}`]) }
+      { name: 'task', label: 'Choose a task to take on', type: 'radios', options: open.slice(0, 20).map(({ t, pts: p }) => [t.id, t.title, p >= short ? 'Enough on its own' : '', `+${pts(p)} \u00b7 ${freq(t) || 'One-off'}${t.secs ? ' \u00b7 timer ' + dur(t) : ''}${t.details ? ' \u00b7 ' + t.details.slice(0, 80) : ''}`]) }
     ], f => { if (!L.taskFree(S, S.items.get(f.task), new Date())) { alert('That task has just been taken.'); return false; } acts.take(f.task); }, 'Accept task');
   },
   buy: id => {
@@ -999,9 +1015,10 @@ const PERIOD = { daily: ['today', 'yesterday'], weekly: ['this week', 'last week
 function cycleNote(i, c) {
   if (!c) return '';
   const [now, before] = PERIOD[i.repeat], last = c.lastDone ? ` Last done ${when(c.lastDone)}.` : '';
-  const line = c.status === 'done' ? `<p class="offer"><b>Done ${now}.</b>${last}</p>`
-    : c.status === 'overdue' ? `<p class="late"><b>Overdue.</b> Not done ${before}.${last}</p>`
-    : `<p class="due"><b>Still to do ${now}.</b>${last}</p>`;
+  const many = c.times > 1, got = many ? ` ${c.count} of ${c.times}.` : '';
+  const line = c.status === 'done' ? `<p class="offer"><b>Done ${now}.</b>${got}${last}</p>`
+    : c.status === 'overdue' ? `<p class="late"><b>Overdue.</b> ${many ? `Only ${c.prevCount} of ${c.times} done ${before}.${c.count ? ` ${c.count} of ${c.times} done ${now}.` : ''}` : `Not done ${before}.`}${last}</p>`
+    : `<p class="due"><b>Still to do ${now}.</b>${many ? ` ${c.count} of ${c.times} done.` : ''}${last}</p>`;
   const again = c.again ? `<p class="pre remark"><b>${db.role === 'owner' ? 'You asked for this again' : esc(OWN()) + ' asked for this again'}${c.again.comment ? ':' : '.'}</b> ${esc(c.again.comment)}</p>` : '';
   return line + again;
 }
@@ -1010,18 +1027,34 @@ const cycleLists = () => { const all = items('task').map(i => [i, cyc(i)]).filte
 function cycleCard([i, c]) {
   const pr = L.price(S, i, today()), owner = db.role === 'owner', free = L.taskFree(S, i, new Date());
   const actions = owner ? (free ? btn('Assign', 'assign', i.id) + btn('Log as done', 'logDone', i.id, 'quiet') : '') + (c.status === 'overdue' ? btn('Missed', 'missed', i.id, 'quiet') : '') : free ? btn('Accept task', 'take', i.id) : '';
-  return card(i.title, '+' + pts(pr.points), cycleNote(i, c) + p(i.details) + `<small>${howOften[i.repeat]}</small>`, actions, c.status === 'overdue' ? 'overdue' : '');
+  return card(i.title, '+' + pts(pr.points), cycleNote(i, c) + p(i.details) + `<small>${freq(i)}</small>`, actions, c.status === 'overdue' ? 'overdue' : '');
 }
+/* The header clock: red with the number overdue, or yellow with the number still to do this period. It opens the task list, filtered. */
+let taskFilter = '';   // '', 'upcoming' or 'overdue'
+const dueCounts = () => { const l = cycleLists(); return { overdue: l.overdue.length, upcoming: l.todo.length }; };
+const CLOCK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
+function dueChip() {
+  const c = dueCounts(), late = c.overdue > 0, n = late ? c.overdue : c.upcoming;
+  if (!n) return '';
+  return `<button type="button" class="due-chip ${late ? 'late' : 'soon'}" data-act="dueGo" data-id="${late ? 'overdue' : 'upcoming'}" aria-label="${n} task${n === 1 ? '' : 's'} ${late ? 'overdue' : 'still to do'}. Open the task list">${CLOCK}<b>${n}</b></button>`;
+}
+const taskMatches = i => { if (!taskFilter) return true; const c = cyc(i); if (!c || c.active) return false; return taskFilter === 'overdue' ? c.status === 'overdue' : c.status === 'todo'; };
+const taskList = () => items('task').filter(taskMatches);
+function taskFilterBar() {
+  const c = dueCounts(), b = (id, label, n) => `<button type="button" class="${taskFilter === id ? '' : 'quiet'}" aria-pressed="${taskFilter === id}" data-act="taskFilter" data-id="${id}">${label} (${n})</button>`;
+  return `<div class="stack filters" role="group" aria-label="Show only">${b('upcoming', 'Upcoming', c.upcoming)}${b('overdue', 'Overdue', c.overdue)}</div>`;
+}
+const taskEmpty = (none) => taskFilter ? `Nothing ${taskFilter === 'overdue' ? 'overdue' : 'still to do'}. Tap the highlighted button to show all tasks.` : none;
 const cycleSections = () => { const l = cycleLists(); return section('Overdue tasks', l.overdue.map(cycleCard), 'Nothing overdue.') + section('Still to do', l.todo.map(cycleCard), 'Nothing outstanding.'); };
 function itemCard(i) {
   const pr = L.price(S, i, today()), o = pr.offer || pr.upcoming, owner = db.role === 'owner', task = i.kind === 'task';
-  const repeat = howOften[i.repeat];
+  const repeat = freq(i);
   const offer = pr.offer ? `<p class="offer">Special offer until ${nice(o.to)} (normally ${pts(i.points)})</p>` : (o && owner ? `<p class="offer">Offer of ${pts(o.points)} from ${nice(o.from)} to ${nice(o.to)}</p>` : '');
   const free = task ? L.taskFree(S, i, new Date()) : L.rewardFree(S, i);
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).status === 'done' ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Accept task', 'take', i.id);
@@ -1165,6 +1198,9 @@ const groupFields = (list, current) => [
 ];
 /* Reuse an existing group if only the capitals differ. */
 const pickGroup = (f, list) => { const n = (f.newGroup || '').trim(); return n ? (groupsOf(list).find(g => g.toLowerCase() === n.toLowerCase()) || n) : f.group; };
+const REPEATING_FOR_CUSTOM = ['daily', 'weekly', 'monthly'];
+/* How often, in words: "Once a week", or "3 times a week" for a task wanted several times in each period. */
+const freq = i => { const n = L.needs(i); return n > 1 ? `${n} times a ${{ daily: 'day', weekly: 'week', monthly: 'month' }[i.repeat]}` : howOften[i.repeat]; };
 const howOften = { once: 'One-off', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', adhoc: 'Ad hoc', repeat: 'Buy again any time' };
 const repeatOptions = kind => (kind === 'task' ? [['once', 'One-off'], ['daily', 'Once a day'], ['weekly', 'Once a week'], ['monthly', 'Once a month'], ['adhoc', 'Ad hoc (any number of times)']] : [['once', 'One-off'], ['repeat', 'Can be bought again']]);
 /* Missed deadlines the owner still has to deal with. */
@@ -1546,6 +1582,13 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 72, title: 'Custom: several times in a period', items: [
+    ['new', 'owner', 'How often on a task now has Custom. Choose it, then say how many times the task is needed (1 to 99) and whether that is in each day, week (Monday to Sunday) or month, for example 3 times a week. It is done for the period once that many have been approved.'],
+    ['new', 'both', 'A task that is needed several times in a period shows how many are done, for example 1 of 3 done, and its label says 3 times a week. It is overdue if the last period did not get all of them and this one is not complete yet. It can be taken on one at a time until all are approved, and ' + WRK() + ' can log it several times in one go, up to the number still needed.'],
+    ['change', 'owner', 'Do this again on a task needed several times takes off only the latest approval, so the count goes down by one.']] },
+  { v: 71, title: 'Clock in the header', items: [
+    ['new', 'both', 'A clock now shows at the top, left of the padlock, whenever a repeating task is overdue (red) or, if none is overdue, still to do this period (yellow). The number is how many. Tap it to open Tasks already filtered to those tasks.'],
+    ['new', 'both', 'The Tasks screen has Upcoming and Overdue buttons above the list. Tap one to show only the matching tasks and tap it again to show everything. Upcoming means wanted this period, not done yet and not overdue.']] },
   { v: 70, title: 'Overdue and still to do', items: [
     ['new', 'both', 'Daily, weekly and monthly tasks now remember when they were last approved as done. A weekly task is wanted once between Monday and Sunday, a monthly one once in a calendar month. Each task card says Done, Overdue or Still to do, and the To do screen (and the Inbox for the person who sets the tasks) has an Overdue tasks list and a Still to do list. A task is overdue when it was not done in the period before and has not been done since.'],
     ['new', 'owner', 'A task that has been done this period has a Do this again button. It makes the task count as not done, so ' + WRK() + ' needs to do it again in the same period, and it becomes overdue by the usual rules if it is not. Add a comment to say why. Points already given stay, so change them under Points if you want to.'],
@@ -1647,7 +1690,7 @@ document.addEventListener('click', e => {
 const screens = {
   owner: {
     Inbox: () => ((t => (t.length ? section('Timers', t.map(x => (S.jobs.has(x.id) ? jobCard(x) : buyCard(x))), '') : ''))([...S.jobs.values(), ...S.buys.values()].filter(x => ['running', 'scheduled'].includes(L.timerStatus(x, new Date()))))) + (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To rank', jobs('submitted').map(jobCard), 'Nothing to rank.') + section('Purchases', buys('pending').map(buyCard), 'None.') + cycleSections() + section('Waiting on ' + WRK(), [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
-    Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('New task', 'newTask', '', 'quiet')}</div>` + grouped('Task list', items('task'), itemCard, 'Add your first task.', 'tasks'),
+    Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('New task', 'newTask', '', 'quiet')}</div>` + taskFilterBar() + grouped('Task list', taskList(), itemCard, taskEmpty('Add your first task.'), 'tasks'),
     Rewards: () => `<div class="stack">${btn('New reward', 'newReward')}</div>` + grouped('Reward list', items('reward'), itemCard, 'Add your first reward.', 'rewards') + bonusSection(),
     Rules: rulebook,
     Penalties: penaltiesScreen,
@@ -1658,7 +1701,7 @@ const screens = {
   worker: {
     Rules: rulebook,
     'To do': () => `<div class="stack">${btn('Log something I did', 'log')}</div>` + section('Mandatory', urgent(jobs(...OPEN).filter(j => j.mandatory)).map(jobCard), 'Nothing mandatory.') + cycleSections() + section('Requests for you', urgent(jobs('offered').filter(j => !j.mandatory)).map(jobCard), 'No new requests.') + section('In progress', urgent(jobs('accepted', 'redo').filter(j => !j.mandatory)).map(jobCard), 'Nothing on the go.') + section('Awaiting ranking', jobs('submitted').map(jobCard), 'Nothing waiting.') + section('Recently closed', jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), 'Nothing yet.') + section('Turned down', refused(), 'Nothing.'),
-    Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + grouped('Available tasks', items('task'), itemCard, 'No tasks yet.', 'tasks'),
+    Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + taskFilterBar() + grouped('Available tasks', taskList(), itemCard, taskEmpty('No tasks yet.'), 'tasks'),
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (L.locked(S, new Date()) ? banner(`Rewards are unavailable until ${when(L.locked(S, new Date()).until)}.`) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
     Points: () => section('History', history(), 'No points yet.'),
@@ -1711,7 +1754,7 @@ function render() {
   }
   const views = screens[db.role];
   if (!views[tab]) tab = Object.keys(views)[0];
-  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${saveChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
+  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${saveChip()}${dueChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
   const live = restrs('active').length;
   $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + views[tab]();
   filterRules();

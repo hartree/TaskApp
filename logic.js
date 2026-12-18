@@ -26,6 +26,16 @@
 
   /* Daily, weekly (Monday to Sunday) and monthly (a calendar month) tasks are expected once in each period. */
   const REPEATING = ['daily', 'weekly', 'monthly'];
+  /* A repeating task can be wanted several times in each period (`times`, stored with repeat = the period). An older phone ignores `times` and wants it once. */
+  const needs = item => (item && REPEATING.includes(item.repeat) ? Math.max(1, Math.min(99, Math.floor(Number(item.times)) || 1)) : 1);
+  const TAKEN = ['offered', 'accepted', 'redo', 'submitted'];   // a job that is open or waiting to be ranked
+  /* How many more times it can be taken on this period: what is wanted, less what is approved or already open. */
+  function remaining(state, item, now = new Date()) {
+    if (!item) return 0; if (item.repeat === 'adhoc') return Infinity;
+    const period = periodKey(item.repeat, now), mine = [...state.jobs.values()].filter(j => j.taskId === item.id && j.period === period);
+    const used = mine.filter(j => (j.status === 'done' && !j.voided) || TAKEN.includes(j.status)).length;
+    return Math.max(0, needs(item) - used);
+  }
   function periodStart(repeat, date) {
     const d = new Date(date); d.setHours(0, 0, 0, 0);
     if (repeat === 'weekly') d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
@@ -229,11 +239,13 @@
         case 'item.save':
           const secs = d.secs != null ? secsOf(d, 'secs') : Math.max(0, Math.min(10080, num(d.minutes))) * 60;
           const prevItem = s.items.get(d.id);
-          s.items.set(d.id, { created: prevItem ? prevItem.created : e.at, id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), secs, minutes: secs / 60, mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
+          s.items.set(d.id, { created: prevItem ? prevItem.created : e.at, id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), times: Math.max(1, Math.min(99, Math.floor(num(d.times)) || 1)), secs, minutes: secs / 60, mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
         case 'item.again': {   // the owner wants this repeating task done again in the same period; the earlier approval no longer counts
           const it = s.items.get(d.taskId); if (!it || !REPEATING.includes(it.repeat)) break;
           const key = periodKey(it.repeat, e.at); let hit = false;
-          for (const j of s.jobs.values()) if (j.taskId === it.id && j.status === 'done' && !j.voided && j.period === key) { j.voided = true; hit = true; }
+          const here = [...s.jobs.values()].filter(j => j.taskId === it.id && j.status === 'done' && !j.voided && j.period === key);
+          // wanted once: the one approval stops counting. Wanted several times: only the latest one does, so the count drops by one.
+          for (const j of needs(it) > 1 ? here.sort((a, b) => (a.at > b.at) - (a.at < b.at)).slice(-1) : here) { j.voided = true; hit = true; }
           if (hit) s.agains.set(it.id, { at: e.at, comment: det(d.comment) });
           break;
         }
@@ -312,6 +324,10 @@
     // Ad hoc: no limit. Only hidden while one is still open, to avoid accidental doubles.
     if (item.repeat === 'adhoc') return ![...state.jobs.values()].some(j => j.taskId === item.id && ['offered', 'accepted', 'redo'].includes(j.status));
     const period = periodKey(item.repeat, now);
+    if (needs(item) > 1) {   // one at a time, until the wanted number is approved
+      const mine = [...state.jobs.values()].filter(j => j.taskId === item.id && j.period === period);
+      return !mine.some(j => TAKEN.includes(j.status)) && mine.filter(j => j.status === 'done' && !j.voided).length < needs(item);
+    }
     return ![...state.jobs.values()].some(j => j.taskId === item.id && j.period === period && ['offered', 'accepted', 'redo', 'submitted', 'done'].includes(j.status) && !(j.status === 'done' && j.voided));
   }
   /* Where a repeating task stands this period, from when it was last approved as done.
@@ -322,10 +338,11 @@
     if (!item || item.kind !== 'task' || item.archived || !REPEATING.includes(item.repeat)) return null;
     const start = periodStart(item.repeat, now), cur = periodKey(item.repeat, now), prev = periodKey(item.repeat, new Date(+start - 1));
     const mine = [...state.jobs.values()].filter(j => j.taskId === item.id), done = mine.filter(j => j.status === 'done' && !j.voided);
-    const keys = new Set(done.map(j => j.period)), lastDone = done.reduce((m, j) => (j.at > m ? j.at : m), '');
+    const lastDone = done.reduce((m, j) => (j.at > m ? j.at : m), ''), want = needs(item);
+    const count = done.filter(j => j.period === cur).length, prevCount = done.filter(j => j.period === prev).length;
     const a = state.agains.get(item.id), again = a && a.at > lastDone ? a : null;
-    const status = keys.has(cur) ? 'done' : (!keys.has(prev) && item.created && +new Date(item.created) < +start) ? 'overdue' : 'todo';
-    return { status, lastDone, again, active: mine.some(j => ['offered', 'accepted', 'redo', 'submitted'].includes(j.status)), period: cur };
+    const status = count >= want ? 'done' : (prevCount < want && item.created && +new Date(item.created) < +start) ? 'overdue' : 'todo';
+    return { status, lastDone, again, active: mine.some(j => TAKEN.includes(j.status)), period: cur, count, prevCount, times: want };
   }
   /* The reward's hold if it covers time t, else null. It lifts itself at `until`. */
   function held(state, itemId, t) {
@@ -342,6 +359,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
+  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
