@@ -159,8 +159,9 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 - The search box filters by name, details or group.
 
 ## Penalties for rules
-- When adding or editing a rule, you can link one of your penalties to it.
-- **Apply penalty** on the rule deducts it after you confirm. The worker sees only "Break this and lose N points" on that rule, not your penalty list. It updates when you next send an update.
+- When adding or editing a rule, tick what applies if it is broken, in any mix: saved penalties, saved restrictions and mandatory tasks (checklists, not a dropdown). All are optional.
+- **Apply penalty** on the rule applies everything ticked together after you confirm: the points of the ticked penalties added up, their restrictions and tasks, and any restrictions and tasks you ticked directly. A reported break is pre-filled the same way and you can still change it.
+- The worker sees only "Break this and lose N points" (and that a restriction may apply) on that rule. The links themselves are never sent to the worker. It updates when you next send an update.
 
 ## Sounds
 **Settings > Sounds > Timer sounds** (off by default, set on each phone separately). It plays a rising two-note tone when a task or reward timer, a restriction or penalty mode starts (automatically, or started by you or the worker), and a falling tone when it ends. The two **Play** buttons let you hear them. Sounds only play while the app is open on screen, and iPhones keep them quiet when the side switch is on silent. Tap anywhere once after opening the app to let the phone play sound.

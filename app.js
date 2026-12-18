@@ -68,7 +68,9 @@ const shared = e => !PRIVATE.includes(e.type);
 function sharedEvents(events, now = new Date()) {
   const start = new Map();
   for (const e of events) if (e.type === 'restr.set') start.set(e.d.id, new Date(e.d.start || e.at));
-  return events.filter(e => shared(e) && !(RESTR_EVENTS.includes(e.type) && start.has(e.d.id) && start.get(e.d.id) > now));
+  // A rule's links to penalties, restrictions and tasks stay with the owner: the worker only needs the warning.
+  const bare = e => { if (e.type !== 'rule.save') return e; const { fineId, fineIds, restrIds, taskIds, ...rest } = e.d; return { ...e, d: rest }; };
+  return events.filter(e => shared(e) && !(RESTR_EVENTS.includes(e.type) && start.has(e.d.id) && start.get(e.d.id) > now)).map(bare);
 }
 const unsent = () => { if (db.role === 'owner' && mark() === db.savedMark) return 0; const k = new Set(db.sent); const n = (db.role === 'owner' ? db.events : db.requests).filter(e => !k.has(e.id)).length; return db.role === 'owner' ? Math.max(1, n) : n; };
 /* Changes this phone has not got to the other side yet. With the server connected that means the server (a backup file saved by hand
@@ -595,7 +597,7 @@ const acts = {
       ask('rule.break', { breakId: uid(), ruleId: id, title: r.title, details: details.slice(0, 2000) });
     }, 'Send to ' + OWN());
   },
-  breach: id => { const r = S.rules.get(id); applyPenalty(ruleFine(r), r); },
+  breach: id => { const r = S.rules.get(id); applyPenalty(ruleLink(r), r); },
   penalty: id => {
     const j = S.jobs.get(id);
     form(`Deduct and close: ${j.title}`, [
@@ -839,10 +841,10 @@ const acts = {
      Saved penalties are shortcuts that tick the matching boxes; everything can still be changed before applying. */
   reqBreak: id => {
     const tasksOf = f => (f.taskIds || []).map(t => S.items.get(t)).filter(t => t && !t.archived);
-    const r = queued(id), rule = S.rules.get(r.d.ruleId), fine = ruleFine(rule), saved = restrList(), all = fines();
+    const r = queued(id), rule = S.rules.get(r.d.ruleId), fine = ruleLink(rule), saved = restrList(), all = fines();
     const el = form(`Rule broken: ${r.d.title}`, [
-      { type: 'note', label: `${WRK()} says: ${r.d.details}${fine ? `\n\nPre-filled from the penalty linked to this rule (${fine.title}).` : ''}\n\nTick any mix of points, restrictions and tasks. Owning up can earn a reduction on the points.`, pre: true },
-      ...(all.length ? [{ name: 'fines', label: 'Fill in from saved penalties (optional: ticking one fills in the boxes below, which you can still change)', type: 'checks', value: fine ? [fine.id] : [], options: all.map(f => [f.id, `${f.title} (${fineWhat(f)})`]) }] : []),
+      { type: 'note', label: `${WRK()} says: ${r.d.details}${fine ? `\n\nPre-filled from what is linked to this rule (${fine.title}).` : ''}\n\nTick any mix of points, restrictions and tasks. Owning up can earn a reduction on the points.`, pre: true },
+      ...(all.length ? [{ name: 'fines', label: 'Fill in from saved penalties (optional: ticking one fills in the boxes below, which you can still change)', type: 'checks', value: fine ? fine.fines.map(x => x.id) : [], options: all.map(f => [f.id, `${f.title} (${fineWhat(f)})`]) }] : []),
       { name: 'points', label: 'Points to deduct (0 for none)', type: 'number', value: fine ? fine.points : 0 },
       { name: 'discount', label: 'Reduction for owning up (%, 0 for none)', type: 'number', value: 0 },
       { name: 'restrs', label: 'Restrictions to apply (tick any)', type: 'checks', value: fine ? fineRestrs(fine).map(t => t.id) : [], options: saved.map(x => [x.id, restrLabel(x)]) },
@@ -1253,7 +1255,7 @@ function requestCard(r, n) {
   else if (!ok && /^buy\.(request|agree)$/.test(r.type) && (L.locked(S, r.at) || L.buyBlock(S, r.at))) { body += p(L.locked(S, r.at) ? 'Asked during penalty mode.' : `Asked while \u201c${L.buyBlock(S, r.at).title}\u201d stopped buying rewards.`); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok && r.type === 'restr.lift') { body += p('The restriction has already ended, or the offer no longer works (for example, not enough points).'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok) { const h = r.type === 'buy.request' && L.held(S, d.rewardId, r.at); body += p(h ? `Asked while this reward was unavailable (until ${when(h.until)}).` : 'This no longer matches your list.'); a = btn('Dismiss', 'reqReject', r.id, 'quiet'); }
-  else if (r.type === 'rule.break') { const rule = S.rules.get(d.ruleId), f = ruleFine(rule); body += `<p class="pre"><b>How:</b> ${esc(d.details)}</p>` + (f ? p(`Linked penalty: ${f.title} (${fineWhat(f)})`) : ''); a = btn('Choose what applies', 'reqBreak', r.id) + btn('No penalty', 'reqApprove', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet'); }
+  else if (r.type === 'rule.break') { const rule = S.rules.get(d.ruleId), f = ruleLink(rule); body += `<p class="pre"><b>How:</b> ${esc(d.details)}</p>` + (f ? p(`Linked to this rule: ${f.title} (${fineWhat(f)})`) : ''); a = btn('Choose what applies', 'reqBreak', r.id) + btn('No penalty', 'reqApprove', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (r.type === 'job.drop') a = btn('Approve', 'reqApprove', r.id) + btn('Approve with penalty', 'reqDrop', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'job.submit') a = btn('Rank', 'reqGrade', r.id) + btn('Redo', 'reqRedo', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'job.log') a = btn('Amend and rank', 'reqGrade', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
@@ -1354,27 +1356,43 @@ function ruleForm(themeId, id) {
     { name: 'themeId', label: 'Theme', type: 'select', value: r.themeId, options: themes().map(t => [t.id, t.title]) },
     { name: 'title', label: 'Title', value: r.title, required: true },
     { name: 'text', label: 'Rules and requirements (up to 5,000 characters)', type: 'textarea', value: r.text, required: true },
-    { name: 'fineId', label: 'Penalty if broken (optional, only you see this)', type: 'select', value: ruleFine(r) ? r.fineId : '', options: [['', 'None'], ...fines().map(f => [f.id, `${f.title} (${fineWhat(f)})`])] },
-    ...(fines().length ? [] : [{ type: 'note', label: 'To choose one, first add it on the Penalties tab.' }])
+    { type: 'note', label: 'If this rule is broken (all optional, and only you see these). Tick any mix; they fill in the form when a break is reported or you tap Apply.' },
+    ...(fines().length ? [{ name: 'fineIds', label: 'Saved penalties', type: 'checks', value: ruleFineIds(r).filter(id => { const x = S.fines.get(id); return x && !x.deleted; }), options: fines().map(f => [f.id, `${f.title} (${fineWhat(f)})`]) }] : []),
+    ...(restrList().length ? [{ name: 'restrIds', label: 'Restrictions', type: 'checks', value: (r.restrIds || []).filter(id => S.restrList.get(id) && !S.restrList.get(id).deleted), options: restrList().map(x => [x.id, restrLabel(x)]) }] : []),
+    ...(items('task').length ? [{ name: 'taskIds', label: 'Mandatory tasks', type: 'checks', value: (r.taskIds || []).filter(id => { const t = S.items.get(id); return t && !t.archived; }), options: items('task').map(t => [t.id, t.title]) }] : []),
+    ...(fines().length || restrList().length || items('task').length ? [] : [{ type: 'note', label: 'To choose some, first add penalties, saved restrictions or tasks.' }])
   ], f => {
     if (!f.title.trim() || !f.text.trim()) return false;
     if (f.text.length > 5000) { alert('That is over 5,000 characters. Split it into two items.'); return false; }
-    emit('rule.save', { id: id || uid(), themeId: f.themeId, title: f.title.trim(), text: f.text.trim(), fineId: f.fineId, warn: ruleFine({ fineId: f.fineId })?.points || 0, warnR: !!ruleFine({ fineId: f.fineId })?.restrId });
+    emit('rule.save', { id: id || uid(), themeId: f.themeId, title: f.title.trim(), text: f.text.trim(), ...ruleWarn({ fineIds: f.fineIds || [], restrIds: f.restrIds || [], taskIds: f.taskIds || [] }) });
   });
 }
 
 /* The penalty linked to a rule. Always null for the worker, who never receives the penalty list. */
-const ruleFine = r => { const f = r && S.fines.get(r.fineId); return f && !f.deleted ? f : null; };
+const ruleFineIds = r => (r && Array.isArray(r.fineIds) && r.fineIds.length ? r.fineIds : r && r.fineId ? [r.fineId] : []);
+/* Everything linked to a rule, as one penalty-shaped object: the penalties ticked (their points added up, their restrictions and tasks joined) plus any restrictions and tasks ticked directly. Null for the worker, and when nothing live is linked. */
+const ruleLink = r => {
+  if (!r || db.role !== 'owner') return null;
+  const fs = ruleFineIds(r).map(id => S.fines.get(id)).filter(f => f && !f.deleted), uniq = a => [...new Set(a)];
+  const restrIds = uniq([...fs.flatMap(f => f.restrIds || []), ...(r.restrIds || [])]).filter(id => { const t = S.restrList.get(id); return t && !t.deleted; });
+  const taskIds = uniq([...fs.flatMap(f => f.taskIds || []), ...(r.taskIds || [])]).filter(id => { const t = S.items.get(id); return t && !t.archived; });
+  const points = fs.reduce((n, f) => n + (f.points || 0), 0);
+  if (!points && !restrIds.length && !taskIds.length) return null;
+  const tpls = restrIds.map(id => S.restrList.get(id));
+  return { id: '', title: fs.map(f => f.title).join(' + ') || tpls.map(t => t.title).join(' + ') || r.title, points, restrId: restrIds[0] || '', restrIds, taskIds, fines: fs };
+};
+/* What the worker is told: only the points and whether a restriction may apply. */
+const ruleWarn = x => { const l = ruleLink({ ...x }); return { fineId: (x.fineIds || [])[0] || '', fineIds: x.fineIds || [], restrIds: x.restrIds || [], taskIds: x.taskIds || [], warn: l ? l.points : 0, warnR: !!(l && l.restrIds.length) }; };
 function ruleActions(r) {
-  const f = ruleFine(r);
+  const f = ruleLink(r);
   return `${f ? `<p class="due">If broken: ${esc(f.title)} (${esc(fineWhat(f))})</p>` : ''}<div class="actions">${f ? btn('Apply penalty', 'breach', r.id) : ''}${btn('Edit', 'editRule', r.id, 'quiet')}${btn('Delete', 'delRule', r.id, 'quiet')}</div>`;
 }
 /* The worker is told only the number of points. Bring it up to date before sharing,
    in case the linked penalty has since been changed or deleted. */
 function syncWarnings() {
   for (const r of [...S.rules.values()].filter(x => !x.deleted)) {
-    const warn = ruleFine(r)?.points || 0, warnR = !!ruleFine(r)?.restrId;
-    if (r.warn !== warn || !!r.warnR !== warnR) emit('rule.save', { id: r.id, themeId: r.themeId, title: r.title, text: r.text, fineId: r.fineId, warn, warnR });
+    const w = ruleWarn({ fineIds: ruleFineIds(r), restrIds: r.restrIds || [], taskIds: r.taskIds || [] });
+    if (r.warn !== w.warn || !!r.warnR !== w.warnR) emit('rule.save', { id: r.id, themeId: r.themeId, title: r.title, text: r.text, ...w });
   }
 }
 /* Take a penalty off the worker's points, after a confirming form. */
@@ -1830,6 +1848,12 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 84, title: 'Safer names', items: [
+    ['fix', 'both', 'Names and the install type can no longer carry markup: the characters < > and " are dropped when a name is read, so a name can never change how a screen is drawn.'],
+  ] },
+  { v: 83, title: 'Rules: tick what applies when broken', items: [
+    ['change', 'owner', 'The rule form no longer has a dropdown of penalties. It now shows checklists: tick any saved penalties, any saved restrictions and any mandatory tasks to apply if the rule is broken, in any mix. Apply penalty on the rule, and the form for a reported break, are filled in from what you tick, and you can still change it there. ' + WRK() + ' is still told only how many points it costs and that a restriction may apply, and no longer receives the links themselves.'],
+  ] },
   { v: 82, title: 'Load icon matches how data is saved', items: [
     ['fix', 'both', 'The load icon on ' + WRK() + "'s phone now follows how " + OWN() + ' saves: it asks for the file when ' + OWN() + ' saves files, and uses copied text only when ' + OWN() + ' copies text.'],
   ] },

@@ -4,6 +4,8 @@
   'use strict';
   const num = v => (Number.isFinite(+v) ? Math.round(+v) : 0);
   const str = v => String(v == null ? '' : v).slice(0, 500);
+  /* A person's name or the install type is shown inside many sentences, so it may never carry markup: < > and " are dropped when the record is read, whoever wrote them. */
+  const label = v => str(v).replace(/[<>"]/g, '');
   /* Durations are typed as, for example, "3w 4d 12h 30m" (w weeks, d days, h hours, m minutes, s seconds), in any order,
      each unit at most once. Blank or "0" means none. Returns whole seconds, or null if it cannot be read or is over a year. */
   const DUR_UNITS = [['w', 604800], ['d', 86400], ['h', 3600], ['m', 60], ['s', 1]], MAX_DURATION = 31536000;
@@ -273,7 +275,7 @@
       const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
       const set = (x, patch) => Object.assign(x, patch, { at: e.at });
       switch (e.type) {
-        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); s.ownerSave = d.ownerSave === 'copy' ? 'copy' : 'file'; s.workerSave = d.workerSave === 'file' ? 'file' : 'copy'; if (d.profile !== undefined) s.profile = str(d.profile).trim().replace(/\s+/g, ' ').slice(0, 40); break;
+        case 'setup': s.ownerName = label(d.ownerName) || 'Owner'; s.workerName = label(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); s.ownerSave = d.ownerSave === 'copy' ? 'copy' : 'file'; s.workerSave = d.workerSave === 'file' ? 'file' : 'copy'; if (d.profile !== undefined) s.profile = label(d.profile).trim().replace(/\s+/g, ' ').slice(0, 40); break;
         case 'restr.hide': s.hiddenRestr.add(str(d.id)); break;      // only tidies the owner's history list
         case 'restr.show': s.hiddenRestr.delete(str(d.id)); break;
         case 'restr.purge': {                                         // an ended restriction is deleted for good; the points it moved stay
@@ -317,7 +319,7 @@
           break;
         }
         case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
-        case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
+        case 'rule.save': { const ids = k => [...new Set((Array.isArray(d[k]) ? d[k] : k === 'fineIds' && d.fineId ? [d.fineId] : []).map(str).filter(Boolean))].slice(0, 100); const fineIds = ids('fineIds'); s.rules.set(d.id, { id: str(d.id), fineId: fineIds[0] || '', fineIds, restrIds: ids('restrIds'), taskIds: ids('taskIds'), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break; }
         case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to), max: Math.max(0, Math.floor(num(d.max))), used: 0 }); break;
         case 'offer.clear': s.offers.delete(d.itemId); break;
         case 'reward.hold': s.holds.set(d.itemId, { from: e.at, until: str(d.until) }); break;
