@@ -544,8 +544,9 @@ const acts = {
   },
   penaltyMode: () => { if (!L.locked(S, new Date())) penaltyModeForm(); else if (confirm('Turn penalty mode off now?')) emit('penalty.mode', { until: '' }); },
   penaltyUntil: () => penaltyModeForm(),
-  newFine: () => fineForm(), editFine: id => fineForm(id),
-  newRestrTpl: () => restrTplForm(), editRestrTpl: id => restrTplForm(id),
+  newFine: () => fineForm(), editFine: id => fineForm(id), dupFine: id => { const x = S.fines.get(id); fineForm(null, { ...x, title: copyName(x.title) }); },
+  newRestrTpl: () => restrTplForm(), editRestrTpl: id => restrTplForm(id), dupRestrTpl: id => { const x = S.restrList.get(id); restrTplForm(null, { ...x, title: copyName(x.title) }); },
+  dupItem: id => { const x = S.items.get(id); itemForm(x.kind, null, { ...x, title: copyName(x.title) }); },
   delRestrTpl: id => { const x = S.restrList.get(id); if (confirm(`Delete "${x.title}" from the saved list? Restrictions already running carry on.`)) emit('restr.save', { ...x, deleted: true }); },
   startRestr: id => startRestriction(S.restrList.get(id)),
   oneOffRestr: () => startRestriction({ title: '', details: '', secs: 0 }, { oneOff: true }),
@@ -941,7 +942,7 @@ const acts = {
   }),
 
   /* A reward costs more than the worker has: list the tasks they could take on to earn the difference, and let them
-     pick one. Taking it on is the same step as Accept task. Points arrive once the owner has ranked the work. */
+     pick one. Taking it on is the same step as Start task. Points arrive once the owner has ranked the work. */
   earn: id => {
     if (!rewardsOpen()) return;
     const r = S.items.get(id), cost = L.price(S, r, today()).points, short = cost - (S.balance - S.reserved);
@@ -953,7 +954,7 @@ const acts = {
     form(`Earn points for ${r.title}`, [
       { type: 'note', label: `You need ${pts(short)} more (${r.title} costs ${pts(cost)}; you have ${pts(S.balance - S.reserved)} free). Points arrive once ${OWN()} has ranked the work, so it may take more than one task.` },
       { name: 'task', label: 'Choose a task to take on', type: 'radios', options: open.slice(0, 20).map(({ t, pts: p }) => [t.id, t.title, p >= short ? 'Enough on its own' : '', `+${pts(p)} \u00b7 ${freq(t) || 'One-off'}${t.secs ? ' \u00b7 timer ' + dur(t) : ''}${t.details ? ' \u00b7 ' + t.details.slice(0, 80) : ''}`]) }
-    ], f => { if (!L.taskFree(S, S.items.get(f.task), new Date())) { alert('That task has just been taken.'); return false; } acts.take(f.task); }, 'Accept task');
+    ], f => { if (!L.taskFree(S, S.items.get(f.task), new Date())) { alert('That task has just been taken.'); return false; } acts.take(f.task); }, 'Start task');
   },
   buy: id => {
     if (!rewardsOpen()) return;
@@ -1034,7 +1035,7 @@ function cycleNote(i, c) {
 const cycleLists = () => { const all = items('task').map(i => [i, cyc(i)]).filter(([, c]) => c && !c.active); return { overdue: all.filter(([, c]) => c.status === 'overdue'), todo: all.filter(([, c]) => c.status === 'todo') }; };
 function cycleCard([i, c]) {
   const pr = L.price(S, i, today()), owner = db.role === 'owner', free = L.taskFree(S, i, new Date());
-  const actions = owner ? (free ? btn('Assign', 'assign', i.id) + btn('Log as done', 'logDone', i.id, 'quiet') : '') + (c.status === 'overdue' ? btn('Missed', 'missed', i.id, 'quiet') : '') : free ? btn('Accept task', 'take', i.id) : '';
+  const actions = owner ? (free ? btn('Assign', 'assign', i.id) + btn('Log as done', 'logDone', i.id, 'quiet') : '') + (c.status === 'overdue' ? btn('Missed', 'missed', i.id, 'quiet') : '') : free ? btn('Start task', 'take', i.id) : '';
   return card(i.title, '+' + pts(pr.points), cycleNote(i, c) + p(i.details) + `<small>${freq(i)}</small>`, actions, c.status === 'overdue' ? 'overdue' : '');
 }
 /* The header clock: red with the number overdue, or yellow with the number still to do this period. It opens the task list, filtered. */
@@ -1062,10 +1063,10 @@ function itemCard(i) {
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
-  else if (task) actions = btn('Accept task', 'take', i.id);
+  else if (task) actions = btn('Start task', 'take', i.id);
   else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : btn('Ask to buy', 'buy', i.id); }
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
   return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + (task ? cycleNote(i, cyc(i)) : '') + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '');
@@ -1091,7 +1092,7 @@ function jobCard(j) {
   let a = '';
   if (owner && j.status === 'submitted') a = btn('Rank', 'grade', j.id) + btn('Redo', 'redo', j.id, 'quiet') + btn('Reject', 'reject', j.id, 'quiet');
   else if (owner && OPEN.includes(j.status)) a = btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
-  else if (!owner && j.status === 'offered') a = btn('Accept', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
+  else if (!owner && j.status === 'offered') a = btn('Start task', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
   else if (!owner && L.expired(j, new Date())) a = j.extension ? `<span class="empty">Extension to ${esc(when(j.extension))} requested</span>` : btn('Request extension', 'extend', j.id) + btn('Mark as failed', 'fail', j.id, 'quiet');
   else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + btn('Update progress', 'progress', j.id, 'quiet') + (canStart(j) ? btn(`Start ${dur(j)} timer`, 'startTimer', j.id) : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
   if (owner && j.status === 'failed' && !j.penaltyDue && !j.resent) a = btn('Send again', 'resend', j.id, 'quiet');
@@ -1397,6 +1398,15 @@ function restrHistory() {
 /* Header save icon (a floppy disk) with the number of changes not saved yet. Greyed out and not tappable when there is nothing to save.
    Tapping it saves the way this phone is set up to: to the server if connected, otherwise a file or copied text (the owner chooses, under Names and colours). */
 const saveMode = () => (db.role === 'owner' ? S.ownerSave : S.workerSave);
+/* Worker only, and not when the server syncs by itself: load the latest owner data, the same way the save icon is set to work
+   (a file chosen from Files, or the copied text pasted). The file picker is a real file input under the icon, which iPhones need. */
+const LOAD_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V6a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v2"/><path d="M3 19l3-8a1 1 0 0 1 .95-.7H21a1 1 0 0 1 .95 1.3l-2.4 7a1 1 0 0 1-.95.7H3z"/></svg>';
+function loadChip() {
+  if (db.role !== 'worker' || serverOn()) return '';
+  const copy = saveMode() === 'copy', label = `Load ${OWN()}'s latest data ${copy ? 'from copied text' : 'from a file'}`;
+  return copy ? `<button type="button" class="load-chip" data-act="paste" data-id="" aria-label="${esc(label)}" title="${esc(label)}">${LOAD_ICON}</button>`
+    : `<label class="load-chip" title="${esc(label)}">${LOAD_ICON}<input type="file" data-pick="" aria-label="${esc(label)}"></label>`;
+}
 function saveChip() {
   const n = pendingCount(), how = serverOn() ? 'to the server' : saveMode() === 'copy' ? 'by copying the changes as text' : 'as a file';
   const label = n ? `${n} unsaved change${n === 1 ? '' : 's'}. Save ${how}` : 'Nothing to save';
@@ -1443,7 +1453,7 @@ function restrCard(r) {
   return card(r.title, badge, body, a, cls);
 }
 function restrictionsScreen() {
-  const cardOf = x => card(x.title, x.secs ? L.fmtDuration(x.secs) : 'Until lifted', p(x.details), btn('Start', 'startRestr', x.id) + btn('Edit', 'editRestrTpl', x.id, 'quiet') + btn('Delete', 'delRestrTpl', x.id, 'quiet'));
+  const cardOf = x => card(x.title, x.secs ? L.fmtDuration(x.secs) : 'Until lifted', p(x.details), btn('Start', 'startRestr', x.id) + btn('Edit', 'editRestrTpl', x.id, 'quiet') + btn('Duplicate', 'dupRestrTpl', x.id, 'quiet') + btn('Delete', 'delRestrTpl', x.id, 'quiet'));
   return `<div class="stack">${btn('One-off restriction', 'oneOffRestr')}${btn('New saved restriction', 'newRestrTpl', '', 'quiet')}</div>` +
     section('Active now', restrs('active').map(restrCard), 'None active.') +
     section('Scheduled (only you can see these)', restrs('upcoming').map(restrCard), 'None scheduled.') +
@@ -1455,8 +1465,8 @@ function workerRestrictions() {
   return section('Restrictions', restrs('active').map(restrCard), 'No restrictions right now.') +
     '<p class="empty">Restrictions are set by ' + OWN() + ' and end by themselves, or when ' + OWN() + ' lifts them. If you would like one lifted early, ask ' + OWN() + ' and offer points or something else instead.</p>';
 }
-function restrTplForm(id) {
-  const x = S.restrList.get(id) || {};
+function restrTplForm(id, preset) {
+  const x = preset || S.restrList.get(id) || {};
   form(id ? 'Edit saved restriction' : 'New saved restriction', [
     { name: 'title', label: 'Restriction', value: x.title, required: true },
     { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea', value: x.details },
@@ -1599,7 +1609,7 @@ const fines = () => [...S.fines.values()].filter(f => !f.deleted);
 const fineRestrs = f => ((f && f.restrIds) || []).map(id => S.restrList.get(id)).filter(r => r && !r.deleted);
 const fineKind = f => f.restrIds && f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'restriction';
 function penaltiesScreen() {
-  const cardOf = f => card(f.title, f.restrId ? (f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'Restriction') : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${f.restrIds.map(id => esc(S.restrList.get(id) ? restrLabel(S.restrList.get(id)) : 'a deleted restriction')).join(', ')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
+  const cardOf = f => card(f.title, f.restrId ? (f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'Restriction') : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${f.restrIds.map(id => esc(S.restrList.get(id) ? restrLabel(S.restrList.get(id)) : 'a deleted restriction')).join(', ')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Duplicate', 'dupFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
   const on = L.locked(S, new Date());
   const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards.`) : ''}
     <button type="button" role="switch" aria-checked="${!!on}" class="switch" data-act="penaltyMode" data-id=""><span>Penalty mode</span><b>${on ? 'On' : 'Off'}</b></button>
@@ -1608,8 +1618,10 @@ function penaltiesScreen() {
   return mode + `<div class="stack">${btn('New penalty', 'newFine')}</div>` + grouped('Common penalties', fines(), cardOf, 'Add the penalties you use often, such as "Late to start" or "Left a mess".', 'penalties') +
     '<p class="empty">' + WRK() + ' never sees this list. When you apply one, they see that deduction after your next update.</p>';
 }
-function fineForm(id) {
-  const x = S.fines.get(id) || {};
+/* A copy starts as a new, unsaved form with the same settings and a name ending (copy), so it can be changed before saving. */
+const copyName = t => `${t} (copy)`;
+function fineForm(id, preset) {
+  const x = preset || S.fines.get(id) || {};
   form(id ? 'Edit penalty' : 'New penalty', [
     { name: 'title', label: 'Penalty', value: x.title, required: true },
     { name: 'kind', label: 'What happens', type: 'select', value: x.restrId ? 'restriction' : 'points', options: [['points', 'Deduct points'], ['restriction', 'Apply a restriction (no points taken)']] },
@@ -1649,6 +1661,10 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 75, title: 'Start pages, Duplicate and Load', items: [
+    ['change', 'both', 'The app now opens on the To do tab for ' + WRK() + ' and on the Inbox for ' + OWN() + '. The button to begin a task is now called Start task, including on a task that has been assigned.'],
+    ['new', 'owner', 'Tasks, penalties and saved restrictions have a Duplicate button. It opens the form filled in with the same settings and a name ending (copy), so you can change what differs and save it as a new one. Cancel saves nothing.'],
+    ['new', 'worker', 'A folder icon at the top, left of the save icon, loads the latest data from ' + OWN() + ': from a file or from copied text, whichever the save icon is set to use. It is hidden when the server syncs by itself.']] },
   { v: 74, title: 'Restrictions that stop points or rewards', items: [
     ['new', 'owner', 'A restriction can now have two switches: no points earned from tasks while it is active, and no buying rewards while it is active. Set them on a saved restriction, or choose Yes or No for just one time when you start it (a one-off starts with both off). Work done while a no-points restriction is active earns 0 points when you rank it, whatever you enter, and the rank form says so. A restriction that stops buying works like penalty mode for rewards, until it ends or you lift it. You can change either switch on a running restriction with Edit.'],
     ['change', 'owner', 'Penalty cards now list the restrictions they apply, each with its usual length in brackets, for example No phone (2h). The same lengths show wherever you pick saved restrictions, so different lengths of one restriction can be told apart.'],
@@ -1826,8 +1842,8 @@ function render() {
     return;
   }
   const views = screens[db.role];
-  if (!views[tab]) tab = Object.keys(views)[0];
-  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${saveChip()}${dueChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
+  if (!views[tab]) tab = views[db.role === 'worker' ? 'To do' : 'Inbox'] ? (db.role === 'worker' ? 'To do' : 'Inbox') : Object.keys(views)[0];   // the worker opens on To do, the owner on the Inbox
+  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${loadChip()}${saveChip()}${dueChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
   const live = restrs('active').length;
   $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + views[tab]();
   filterRules();
