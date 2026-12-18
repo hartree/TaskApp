@@ -1181,12 +1181,12 @@ function fineForm(id) {
 }
 
 function syncScreen() {
-  const n = unsent(), other = db.role === 'owner' ? S.workerName : S.ownerName;
+  const n = unsent();
   const owner = db.role === 'owner';
   return `${typeof serverSection === 'function' ? serverSection() : ''}<h2>${typeof srvState !== 'undefined' && srvState ? 'Swap files (backup)' : 'Swap updates'}</h2><p>${n ? `<b>${owner ? 'Changes not yet saved to the owner file.' : `${n} change${n === 1 ? '' : 's'} not yet sent.`}</b>` : 'Nothing waiting to be sent.'}${db.lastSent ? ` Last saved ${nice(db.lastSent)}.` : ''}</p>
   <p>${owner ? 'Using two devices? Use one at a time: <b>update from the owner file before you start</b>, and save it when you finish. Choose Save to Files > shared folder > Replace.'
     : `Save to Files > shared folder > replace your old file. To receive, pick <b>task-track-owner.txt</b>.`}</p>
-  <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${fileBtn(owner ? 'Sync owner changes from another device' : 'Import update file')}${owner ? fileBtn('Import worker changes') : ''}${btn(owner ? 'Copy owner data as text' : 'Copy as text', 'copy', '', 'quiet')}${btn(owner ? 'Paste worker changes text' : 'Paste update text', 'paste', '', 'quiet')}</div>
+  <div class="stack">${btn(owner ? 'Save owner file' : 'Save worker file', 'sendUpdate')}${fileBtn(owner ? 'Sync owner changes from another device' : 'Import owner data')}${owner ? fileBtn('Import worker changes') : ''}${btn(owner ? 'Copy owner data as text' : 'Copy worker changes as text', 'copy', '', 'quiet')}${btn(owner ? 'Paste worker changes text' : 'Paste owner data text', 'paste', '', 'quiet')}</div>
   ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names and colours', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner private passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
   ${db.role === 'worker' ? `<h2>Out of step?</h2><div class="stack">${btn('Reconcile with owner', 'reconcile', '', 'quiet')}</div>` : ''}
   <h2>Sounds</h2><p>Play a sound on this phone when a timer, restriction or penalty mode starts or finishes. It only plays while the app is open and the phone is not on silent.</p>

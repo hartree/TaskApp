@@ -89,7 +89,7 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 ## Sounds
 **Sync > Sounds > Timer sounds** (off by default, set on each phone separately). It plays a rising two-note tone when a task or reward timer, a restriction or penalty mode starts (automatically, or started by you or the worker), and a falling tone when it ends. The two **Play** buttons let you hear them. Sounds only play while the app is open on screen, and iPhones keep them quiet when the side switch is on silent. Tap anywhere once after opening the app to let the phone play sound.
 
-The owner buttons on the Sync tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's say Send update, Import update file, Copy as text and Paste update text.
+The owner buttons on the Sync tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's mirror them: Save worker file, Import owner data, Copy worker changes as text, Paste owner data text.
 
 ## Alerts when the app is closed (with the server)
 If you use the sync server, **Sync > Alerts when the app is closed** makes your phone get an alert, with the standard alert sound and the icon badge number, when a timer, restriction or penalty mode starts or ends, even with the app closed. Set it up once on the Mac mini (`server/README.md`, "Alerts when the app is closed"), then switch it on in the Home Screen app on each phone and allow notifications.
