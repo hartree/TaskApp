@@ -157,7 +157,7 @@
       case 'buy.agree':
         if (is(buy, 'countered')) {
           if (preview) set(buy, { agreeing: true });
-          else { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); }
+          else { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); useDiscount(s, buy, e.at); }
         } break;
     }
   }
@@ -254,7 +254,7 @@
         }
         case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
         case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
-        case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to) }); break;
+        case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to), max: Math.max(0, Math.floor(num(d.max))), used: 0 }); break;
         case 'offer.clear': s.offers.delete(d.itemId); break;
         case 'reward.hold': s.holds.set(d.itemId, { from: e.at, until: str(d.until) }); break;
         case 'reward.release': s.holds.delete(d.itemId); break;
@@ -302,7 +302,7 @@
           } break;
         case 'buy.decline': if (is(buy, 'pending')) set(buy, { status: 'declined', reason: str(d.reason) }); break;
         case 'buy.counter': if (is(buy, 'pending')) set(buy, { status: 'countered', cost: Math.max(0, num(d.cost)), reason: str(d.reason) }); break;
-        case 'buy.approve': if (is(buy, 'pending')) { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); } break;
+        case 'buy.approve': if (is(buy, 'pending')) { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); useDiscount(s, buy, e.at); } break;
         case 'buy.fulfil': if (is(buy, 'approved')) set(buy, { status: 'delivered' }); break;
         case 'adjust': if (num(d.amount)) post(s, e.at, num(d.amount), str(d.reason)); break;
       }
@@ -318,9 +318,15 @@
     return finalise(s, [], now);
   }
 
+  // A discount with a limit ends by itself once that many purchases have been made at its price. 0 means no limit.
+  const offerOpen = (o, today) => !!o && o.from <= today && today <= o.to && !(o.max > 0 && o.used >= o.max);
+  function useDiscount(s, buy, at) {
+    const o = buy.rewardId ? s.offers.get(buy.rewardId) : null;
+    if (offerOpen(o, day(new Date(at))) && buy.cost === o.points) o.used++;
+  }
   function price(state, item, today) {
     const o = state.offers.get(item.id);
-    const live = !!o && o.from <= today && today <= o.to;
+    const live = offerOpen(o, today);
     return { points: live ? o.points : item.points, offer: live ? o : null, upcoming: o && today < o.from ? o : null };
   }
   function taskFree(state, item, now) {

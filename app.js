@@ -617,13 +617,18 @@ const acts = {
   edit: id => itemForm(S.items.get(id).kind, id),
   archive: id => { const i = S.items.get(id); if (confirm(`Remove "${i.title}" from the list? Past history is kept.`)) emit('item.save', { ...i, archived: true }); },
   offer: id => {
-    const i = S.items.get(id), o = S.offers.get(id) || {};
-    form(`Special offer: ${i.title}`, [
-      { type: 'note', label: `Normally ${pts(i.points)}. The offer ends by itself after the last day.` },
-      { name: 'points', label: i.kind === 'task' ? 'Points earned during offer' : 'Points cost during offer', type: 'number', value: o.points, required: true },
+    const i = S.items.get(id), o = S.offers.get(id) || {}, reward = i.kind !== 'task';
+    form(reward ? `Discount: ${i.title}` : `Special offer: ${i.title}`, [
+      { type: 'note', label: `Normally ${pts(i.points)}. ${reward ? 'The discount' : 'The offer'} ends by itself after the last day${reward ? ', or sooner if you set a limit' : ''}.` },
+      { name: 'points', label: i.kind === 'task' ? 'Points earned during offer' : 'Points cost during discount', type: 'number', value: o.points, required: true },
       { name: 'from', label: 'First day', type: 'date', value: o.from || today(), required: true },
-      { name: 'to', label: 'Last day', type: 'date', value: o.to || today(), required: true }
-    ], f => { if (f.to < f.from) { alert('The last day is before the first day.'); return false; } emit('offer.set', { itemId: id, ...f }); });
+      { name: 'to', label: 'Last day', type: 'date', value: o.to || today(), required: true },
+      ...(reward ? [{ name: 'max', label: 'Most purchases at the discount (0 = no limit)', type: 'number', value: o.max || 0, required: true }] : [])
+    ], f => {
+      if (f.to < f.from) { alert('The last day is before the first day.'); return false; }
+      if (reward && !(Number.isInteger(+f.max) && +f.max >= 0)) { alert('Enter a whole number of purchases, or 0 for no limit.'); return false; }
+      emit('offer.set', { itemId: id, ...f, max: reward ? +f.max : 0 });
+    });
   },
   endOffer: id => emit('offer.clear', { itemId: id }),
   hold: id => form(`Make unavailable: ${S.items.get(id).title}`, [
@@ -1058,12 +1063,14 @@ const cycleSections = () => { const l = cycleLists(); return section('Overdue ta
 function itemCard(i) {
   const pr = L.price(S, i, today()), o = pr.offer || pr.upcoming, owner = db.role === 'owner', task = i.kind === 'task';
   const repeat = freq(i);
-  const offer = pr.offer ? `<p class="offer">Special offer until ${nice(o.to)} (normally ${pts(i.points)})</p>` : (o && owner ? `<p class="offer">Offer of ${pts(o.points)} from ${nice(o.from)} to ${nice(o.to)}</p>` : '');
+  const raw = S.offers.get(i.id), spent = !task && !!raw && !pr.offer && !pr.upcoming && raw.max > 0 && raw.used >= raw.max && raw.from <= today() && today() <= raw.to;
+  const word = task ? 'Special offer' : 'Discount', lim = o && o.max > 0 ? ` \u00b7 ${Math.max(0, o.max - o.used)} of ${o.max} left` : '';
+  const offer = pr.offer ? `<p class="offer">${word} until ${nice(o.to)}${owner || o.max > 0 ? lim : ''} (normally ${pts(i.points)})</p>` : (o && owner ? `<p class="offer">${task ? 'Offer' : 'Discount'} of ${pts(o.points)} from ${nice(o.from)} to ${nice(o.to)}${lim}</p>` : (spent && owner ? `<p class="offer">Discount finished: all ${raw.max} used. Back to ${pts(i.points)}.</p>` : ''));
   const free = task ? L.taskFree(S, i, new Date()) : L.rewardFree(S, i);
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn(task ? 'Offer' : 'Discount', 'offer', i.id, 'quiet') + ((o || spent) ? btn(task ? 'End offer' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Start task', 'take', i.id);
@@ -1661,6 +1668,10 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 76, title: 'Discounts with a limit', items: [
+    ['change', 'owner', 'On a reward, the Offer button is now called Discount (and End discount). Tasks keep Offer.'],
+    ['new', 'owner', 'A discount can have a most-purchases limit. Once that many purchases have been made at the discount price it ends by itself and the reward goes back to its normal price. Enter 0 for no limit. Setting the discount again starts the count again.'],
+    ['new', 'worker', 'A reward on discount shows how many purchases are left at the discount price, when ' + OWN() + ' has set a limit. It returns to the normal price after the last one.']] },
   { v: 75, title: 'Start pages, Duplicate and Load', items: [
     ['change', 'both', 'The app now opens on the To do tab for ' + WRK() + ' and on the Inbox for ' + OWN() + '. The button to begin a task is now called Start task, including on a task that has been assigned.'],
     ['new', 'owner', 'Tasks, penalties and saved restrictions have a Duplicate button. It opens the form filled in with the same settings and a name ending (copy), so you can change what differs and save it as a new one. Cancel saves nothing.'],

@@ -114,6 +114,7 @@ The Settings screen ends with a **What's new** list: one block per release, newe
 
 ## Progress, starting and giving up tasks
 
+- **Discounts:** on a reward the button is **Discount**. Set the price, the first and last day, and the most purchases at that price (0 for no limit). When that many have been bought at the discount price the discount ends by itself and the reward returns to its normal price. Tasks keep **Offer** (special offers) with no purchase limit. A phone that has not been updated ignores the limit.
 - **Starting:** when the worker takes on a task you do not need to approve it. Your phone records it when it imports their file. The points are always the price on your own list (including any special offer), whatever the worker's file says.
 - **Progress:** on a task in progress the worker taps **Update progress**, picks how far along they are (0 to 100%) and can add a comment. You see the bar and the latest comments on the task card, on your **Inbox** under the worker's name, with no approval. Their other phones see them after your next update.
 - **Giving up:** the worker taps **Give up** (not available on mandatory tasks) and you decide. **Approve** closes it with no penalty. **Approve with penalty** lets you deduct points, apply a saved restriction or a one-off one (name, what to do, how long it lasts, for example `2d 6h`), and add a note. The worker sees the deduction or the restriction after your next update.
