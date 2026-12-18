@@ -30,12 +30,12 @@ Only the owner's devices can change the record. A worker file holds requests onl
 
 ## More devices
 - **Owner:** on the new device choose "Add this owner device", pick the owner file, enter the owner passphrase, then the shared one, then unlock with your PIN.
-- **Use one owner device at a time.** Tap Update from owner file before you start and Save owner file when you finish. The app asks before a load would throw away changes, but it cannot stop you saving an out-of-date device over a newer file.
+- **Use one owner device at a time.** Tap Sync owner changes from another device before you start and Save owner file when you finish. The app asks before a load would throw away changes, but it cannot stop you saving an out-of-date device over a newer file.
 - **Worker:** any number of devices. Each imports the owner file, and Reconcile with owner resets a device to it at any time. A request appears on their other devices after you have imported it and saved the owner file.
 
 ## Day to day
 - Worker: Sync > Send > Save to Files > shared folder.
-- Owner: Import worker file (one per worker device), deal with the Inbox, Save owner file > Replace.
+- Owner: Import worker changes (one per worker device), deal with the Inbox, Save owner file > Replace.
 
 ## Security
 - AES-256-GCM, keys from your passphrases (PBKDF2-SHA256, 600,000 iterations). Altered files are rejected.
@@ -82,6 +82,14 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 ## Penalties for rules
 - When adding or editing a rule, you can link one of your penalties to it.
 - **Apply penalty** on the rule deducts it after you confirm. The worker sees only "Break this and lose N points" on that rule, not your penalty list. It updates when you next send an update.
+
+## Sounds
+**Sync > Sounds > Timer sounds** (off by default, set on each phone separately). It plays a rising two-note tone when a task or reward timer, a restriction or penalty mode starts (automatically, or started by you or the worker), and a falling tone when it ends. The two **Play** buttons let you hear them. Sounds only play while the app is open on screen, and iPhones keep them quiet when the side switch is on silent. Tap anywhere once after opening the app to let the phone play sound.
+
+The owner buttons on the Sync tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's say Send update, Import update file, Copy as text and Paste update text.
+
+## Icon badge
+**Sync > Icon badge** puts a number on the app icon: tasks in progress plus reward timers that are running (a task with a timer counts once). Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. A web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. An alert can appear if you have only just switched away, before the phone puts the app to sleep, but do not rely on it. Alerts while closed would need a push service or a native app.
 
 ## Timers on tasks and rewards
 - When adding or editing a task or reward you can set a **Duration in minutes** (0 = no timer) and who starts it.

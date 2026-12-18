@@ -465,6 +465,16 @@ const acts = {
   editRestr: id => editRestriction(id),
   endRestr: id => { const r = S.restrs.get(id), up = L.restrStatus(r, new Date()) === 'upcoming'; if (confirm(up ? `Cancel the scheduled restriction "${r.title}"?` : `End "${r.title}" now?`)) emit('restr.end', { id }); },
   liftAsk: id => liftAsk(id),
+  sound: () => { setSoundPref(!soundPref()); if (soundPref()) playSound('start', true); render(); },
+  soundTest: kind => playSound(kind, true),
+  badge: async () => {
+    if (badgePref()) { setBadgePref(false); badgeLast = -1; try { navigator.clearAppBadge && navigator.clearAppBadge(); } catch (e) {} return render(); }
+    if (!('setAppBadge' in navigator) || !('Notification' in window)) return alert('This phone or browser cannot show an icon badge. On an iPhone, add Task Track to the Home Screen (iOS 16.4 or later) and open it from there.');
+    let ok = Notification.permission === 'granted';
+    if (!ok) { try { ok = (await Notification.requestPermission()) === 'granted'; } catch (e) { ok = false; } }
+    if (!ok) return alert('Notifications are not allowed for Task Track, so the badge cannot be shown. Allow them in Settings > Notifications, then try again.');
+    setBadgePref(true); badgeLast = -1; updateBadge(); render();
+  },
   startTimer: id => {
     const x = S.jobs.get(id) || S.buys.get(id);
     if (confirm(`Start the ${x.minutes} minute timer for "${x.title}" now? It cannot be stopped once it is running.`)) ask('item.start', S.jobs.has(id) ? { jobId: id } : { buyId: id });
@@ -1158,9 +1168,14 @@ function syncScreen() {
   return `${typeof serverSection === 'function' ? serverSection() : ''}<h2>${typeof srvState !== 'undefined' && srvState ? 'Swap files (backup)' : 'Swap updates'}</h2><p>${n ? `<b>${owner ? 'Changes not yet saved to the owner file.' : `${n} change${n === 1 ? '' : 's'} not yet sent.`}</b>` : 'Nothing waiting to be sent.'}${db.lastSent ? ` Last saved ${nice(db.lastSent)}.` : ''}</p>
   <p>${owner ? 'Using two devices? Use one at a time: <b>update from the owner file before you start</b>, and save it when you finish. Choose Save to Files > shared folder > Replace.'
     : `Save to Files > shared folder > replace your old file. To receive, pick <b>task-track-owner.txt</b>.`}</p>
-  <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${fileBtn(owner ? 'Update from owner file' : 'Import update file')}${owner ? fileBtn('Import worker file') : ''}${btn('Copy as text', 'copy', '', 'quiet')}${btn('Paste update text', 'paste', '', 'quiet')}</div>
-  ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
+  <div class="stack">${btn(owner ? 'Save owner file' : `Send update to ${other}`, 'sendUpdate')}${fileBtn(owner ? 'Sync owner changes from another device' : 'Import update file')}${owner ? fileBtn('Import worker changes') : ''}${btn(owner ? 'Copy owner data as text' : 'Copy as text', 'copy', '', 'quiet')}${btn(owner ? 'Paste worker changes text' : 'Paste update text', 'paste', '', 'quiet')}</div>
+  ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner private passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
   ${db.role === 'worker' ? `<h2>Out of step?</h2><div class="stack">${btn('Reconcile with owner', 'reconcile', '', 'quiet')}</div>` : ''}
+  <h2>Sounds</h2><p>Play a sound on this phone when a timer, restriction or penalty mode starts or finishes. It only plays while the app is open and the phone is not on silent.</p>
+  <button type="button" role="switch" aria-checked="${soundPref()}" class="switch" data-act="sound" data-id=""><span>Timer sounds</span><b>${soundPref() ? 'On' : 'Off'}</b></button>
+  <div class="stack">${btn('Play start sound', 'soundTest', 'start', 'quiet')}${btn('Play finished sound', 'soundTest', 'done', 'quiet')}</div>
+  <h2>Icon badge</h2><p>Shows on the app icon how many tasks are in progress, plus reward timers that are running (a task with a timer counts once). It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
+  <button type="button" role="switch" aria-checked="${badgePref()}" class="switch" data-act="badge" data-id=""><span>Icon badge</span><b>${badgePref() ? 'On' : 'Off'}</b></button>
   <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
   <h2>This phone</h2><p>${db.role === 'owner' ? 'Your record is on this device and in the owner file. Keep a copy of that file somewhere else now and then.' : 'The owner holds the master record. Nothing you ask for counts until they approve it.'}</p><div class="stack">${currentPin() ? btn('Lock now', 'lock', '', 'quiet') : ''}${btn('Erase this phone', 'reset', '', 'danger')}</div>`;
 }
@@ -1230,6 +1245,66 @@ document.addEventListener('input', e => { if (e.target.id === 'find') { queries[
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset.id); });
 /* Once the PIN is entered the app stays unlocked until it has been idle for 5 minutes.
    Leaving the app counts as idle time, so coming back after 5 minutes asks for the PIN again. */
+/* ---------- sounds (per phone, off by default) ----------
+   Two short tones made in the browser: one when something starts, one when it ends. Phones only allow
+   sound after a tap, so the first tap anywhere prepares it. */
+const soundPref = () => { try { return localStorage.getItem('task-track-sound') === '1'; } catch (e) { return false; } };
+const setSoundPref = on => { try { localStorage.setItem('task-track-sound', on ? '1' : '0'); } catch (e) { alert('This phone would not save the setting.'); } };
+const SOUNDS = { start: [[660, 0.12], [880, 0.2]], done: [[880, 0.15], [660, 0.15], [440, 0.35]] };
+let audioCtx = null;
+function audioReady() {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); return audioCtx; } catch (e) { return null; }
+}
+function playSound(kind, force) {
+  if (!force && !soundPref()) return;
+  const ctx = audioReady(); if (!ctx) return;
+  let t = ctx.currentTime;
+  for (const [freq, len] of SOUNDS[kind]) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + len + 0.02); t += len;
+  }
+}
+document.addEventListener('pointerdown', () => { if (soundPref()) audioReady(); }, { capture: true, passive: true });
+document.addEventListener('visibilitychange', () => { badgeLast = -1; updateBadge(); });
+/* What is running, waiting or finished, for tasks, rewards, restrictions and penalty mode. */
+function soundStates() {
+  const m = new Map(), now = new Date(), word = { running: 'on', active: 'on', ended: 'end', scheduled: 'wait', upcoming: 'wait', idle: 'wait' };
+  for (const x of [...S.jobs.values(), ...S.buys.values()]) if (x.minutes) m.set('t' + x.id, word[L.timerStatus(x, now)]);
+  for (const r of S.restrs.values()) m.set('r' + r.id, word[L.restrStatus(r, now)]);
+  for (const k of S.lockdowns) m.set('m' + k.from, now >= new Date(k.until) ? 'end' : now >= new Date(k.from) ? 'on' : 'wait');
+  return m;
+}
+/* ---------- icon badge, and alerts when the app is on screen no more ---------- */
+const badgePref = () => { try { return localStorage.getItem('task-track-badge') === '1'; } catch (e) { return false; } };
+const setBadgePref = on => { try { localStorage.setItem('task-track-badge', on ? '1' : '0'); } catch (e) { alert('This phone would not save the setting.'); } };
+const badgeCount = () => jobs('accepted', 'redo').length + [...S.buys.values()].filter(b => L.timerStatus(b, new Date()) === 'running').length;
+let badgeLast = -1;
+function updateBadge() {
+  if (!db || !S || !badgePref() || !('setAppBadge' in navigator)) return;
+  const n = badgeCount();
+  if (n === badgeLast) return;
+  badgeLast = n;
+  try { (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch (e) {}
+}
+/* Only works while the page is still alive (for example just after leaving it): iPhones stop web apps soon after. */
+function notifyAway(kind) {
+  if (!badgePref() || !document.hidden || !('Notification' in window) || Notification.permission !== 'granted' || !navigator.serviceWorker) return;
+  navigator.serviceWorker.ready.then(r => r.showNotification('Task Track', { body: kind === 'start' ? 'A timer or restriction has started.' : 'A timer or restriction has finished.', tag: 'tt-' + kind })).catch(() => {});
+}
+let soundPrev = null;
+function checkSounds() {
+  if (!db || !S) return;
+  const now = soundStates();
+  if (soundPrev) for (const [k, st] of now) {
+    const was = soundPrev.get(k);
+    if (st === 'on' && was !== 'on') { playSound('start'); notifyAway('start'); }
+    else if (st === 'end' && was === 'on') { playSound('done'); notifyAway('done'); }
+  }
+  soundPrev = now;
+}
+
 /* Countdowns tick every second; a screen refresh happens when a restriction starts or ends. */
 let restrSig = '';
 const sigNow = () => (db && S ? [...S.restrs.values()].map(r => r.id + L.restrStatus(r, new Date())).join() + [...S.jobs.values(), ...S.buys.values()].filter(x => x.minutes).map(x => x.id + L.timerStatus(x, new Date())).join() : '');
@@ -1237,6 +1312,8 @@ setInterval(() => {
   if (!db || !S) return;
   document.querySelectorAll('[data-until]').forEach(el => { el.textContent = left(el.dataset.until); });
   releaseDue();
+  checkSounds();
+  updateBadge();
   if (sigNow() !== restrSig && !$('#dlg').open && !document.hidden) render();
 }, 1000);
 const IDLE_MS = 5 * 60 * 1000;
