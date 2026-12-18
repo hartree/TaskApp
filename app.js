@@ -1,4 +1,11 @@
 'use strict';
+/* The Home Screen icon follows the role. Open the address with ?as=owner or ?as=worker before Add to Home Screen; once the role is known the app remembers it too (roleIcons below). */
+(() => {
+  let r = ''; try { const m = /[?&]as=(owner|worker)(&|$)/.exec(location.search); r = m ? m[1] : localStorage.getItem('task-track-as') || ''; } catch (e) {}
+  if (r !== 'owner' && r !== 'worker') return;
+  const m = document.querySelector('link[rel=manifest]'), a = document.querySelector('link[rel=apple-touch-icon]');
+  if (m) m.href = 'manifest-' + r + '.webmanifest'; if (a) a.href = 'icon-' + r + '-180.png';
+})();
 const L = Logic, KEY = 'points-pact-v2';
 const $ = q => document.querySelector(q);
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1389,6 +1396,7 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 61, title: 'A Home Screen icon for each role', items: [['new', 'owner', 'The app can now have its own Home Screen icon for your role: a white padlock on red. Open the app address with ?as=owner on the end in Safari, then tap Share > Add to Home Screen. An icon you have already added keeps its old picture, because iPhones cannot change it. To swap it you would have to remove the app and set it up again, which erases the data on this phone, so save your owner file first.'], ['new', 'worker', 'The app can now have its own Home Screen icon for your role: a green tick on a white star, on blue. Open the app address with ?as=worker on the end in Safari, then tap Share > Add to Home Screen. An icon you have already added keeps its old picture, because iPhones cannot change it. To swap it you would have to remove the app and set it up again, which erases the data on this phone.']] },
   { v: 60, title: 'Simpler badge and header', items: [['change', 'both', 'The number on the Home Screen icon now shows only your unsaved changes while there are any, instead of adding them to tasks in progress and running timers. Once everything is saved it goes back to counting tasks in progress and timers.'], ['change', 'worker', 'The red banner about active restrictions on the other tabs has gone, because the padlock in the header already shows how many are active. Tap it to open Restrictions.']] },
   { v: 59, title: 'Comments on restrictions', items: [['new', 'owner', 'When you start a restriction you can now add a comment for ' + WRK() + ' as well as the details of what they must do. For a saved restriction the details are filled in and you can add to them. You can also edit the comment while it runs, and it also works when approving a give-up with a restriction.'], ['new', 'worker', 'A restriction can now come with a comment from ' + OWN() + ', shown under what you must do.']] },
   { v: 58, title: 'Unavailable rewards are grey', items: [['new', 'both', 'A reward that is unavailable for now is shown as a grey card, so it stands out from the ones that can be bought.']] },
@@ -1493,8 +1501,18 @@ const screens = {
   }
 };
 
+/* Once the role is known, the page offers the matching Home Screen icon and remembers it, so adding the app to the Home Screen from Safari gets the right one. */
+let iconRole = '';
+function roleIcons() {
+  if (!db || (db.role !== 'owner' && db.role !== 'worker') || iconRole === db.role) return;
+  iconRole = db.role;
+  try { localStorage.setItem('task-track-as', iconRole); } catch (e) {}
+  const m = document.querySelector('link[rel=manifest]'), a = document.querySelector('link[rel=apple-touch-icon]');
+  if (m) m.href = 'manifest-' + iconRole + '.webmanifest'; if (a) a.href = 'icon-' + iconRole + '-180.png';
+}
 function render() {
   if (busy) { renderPending = true; return; }   // a picker is open: draw again when it is done
+  roleIcons();
   if (!db) {
     applyTheme();
     $('header').innerHTML = '<h1>Task Track</h1>';

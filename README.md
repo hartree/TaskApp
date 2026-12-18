@@ -131,6 +131,18 @@ If you use the sync server, **Sync > Alerts when the app is closed** makes your 
 - The app's own start and finish tones play only while the app is open, so with the app open you may hear both.
 - Without the server, a closed web app cannot alert you (see below).
 
+## Home Screen icons
+Each role has its own icon: the owner's is a white padlock on red, the worker's a green tick on a white star on blue. An iPhone fixes the icon at the moment the app is added to the Home Screen, so the address you add decides it:
+
+- **Owner:** in Safari open `https://your-address/?as=owner`, then Share > **Add to Home Screen**.
+- **Worker:** open `https://your-address/?as=worker`, then Share > **Add to Home Screen**.
+
+The icon opens the app at that same address, so it keeps the role's icon and works offline as before. Without the `?as=` ending the grey-green default icon is used, and Safari also remembers the role once a phone has been set up.
+
+**An icon you already added cannot change.** iPhones keep the old picture, and the only way to swap it is to remove the app and add it again, which erases the data held by the Home Screen app on that phone. Before you do, make sure everything is saved: on the owner's phone **Save owner file** (or check the server sync is up to date) and keep your owner passphrase, shared passphrase and PIN; on the worker's phone send any waiting requests. Then add it again with the right address and set it up from the owner file as before. If you would rather not risk that, keep the old icon: nothing else about the app is affected.
+
+The icon pictures are drawn from `icons-src/` and made by `node tools/make-icons.js`.
+
 ## Icon badge
 **Sync > Icon badge** puts a number on the app icon. While this phone has changes that have not been saved or sent yet, it shows how many (the same count as the red number on the Sync tab) and nothing else. Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you; saving the owner file, sending your update or a server sync clears that part. Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
 
