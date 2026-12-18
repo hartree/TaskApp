@@ -1562,7 +1562,8 @@ const LOAD_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" s
    worker's phone sends them (copied text or a file, set in Names and colours). Hidden when the server syncs by itself. */
 function loadChip() {
   if (serverOn()) return '';
-  const owner = db.role === 'owner', copy = owner ? S.workerSave === 'copy' : saveMode() === 'copy';
+  // Which way the file comes in follows the sender: the owner's phone reads the worker's setting, the worker's phone reads the owner's.
+  const owner = db.role === 'owner', copy = (owner ? S.workerSave : S.ownerSave) === 'copy';
   const label = owner ? `Import ${WRK()}'s changes ${copy ? 'from copied text' : 'from a file'}` : `Load ${OWN()}'s latest data ${copy ? 'from copied text' : 'from a file'}`;
   return copy ? `<button type="button" class="load-chip" data-act="paste" data-id="" aria-label="${esc(label)}" title="${esc(label)}">${LOAD_ICON}</button>`
     : `<label class="load-chip" title="${esc(label)}">${LOAD_ICON}<input type="file" data-pick="" aria-label="${esc(label)}"></label>`;
@@ -1829,6 +1830,9 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 82, title: 'Load icon matches how data is saved', items: [
+    ['fix', 'both', 'The load icon on ' + WRK() + "'s phone now follows how " + OWN() + ' saves: it asks for the file when ' + OWN() + ' saves files, and uses copied text only when ' + OWN() + ' copies text.'],
+  ] },
   { v: 81, title: 'Broken rules: choose freely', items: [
     ['change', 'owner', 'Choose what applies, for a broken rule, is now freeform: tick any of your saved restrictions and any tasks, set the points, and add a one-off restriction if you like. Your saved penalties appear as tick boxes at the top: ticking one fills in its points, restrictions and tasks (the linked one is ticked to start with), and everything can still be changed before you apply it. One length box covers all the restrictions; blank keeps each one\u2019s saved length.']] },
   { v: 80, title: 'Penalties in any combination', items: [
