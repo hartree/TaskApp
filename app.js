@@ -57,6 +57,10 @@ function sharedEvents(events, now = new Date()) {
   return events.filter(e => shared(e) && !(RESTR_EVENTS.includes(e.type) && start.has(e.d.id) && start.get(e.d.id) > now));
 }
 const unsent = () => { if (db.role === 'owner' && mark() === db.savedMark) return 0; const k = new Set(db.sent); const n = (db.role === 'owner' ? db.events : db.requests).filter(e => !k.has(e.id)).length; return db.role === 'owner' ? Math.max(1, n) : n; };
+/* Changes this phone has not got to the other side yet. With the server connected that means the server (a backup file saved by hand
+   does not count as sent there); otherwise it is the file or copied text. The header's save icon, the Sync tab's red number and the icon badge all use it. */
+const serverOn = () => typeof srvState !== 'undefined' && !!srvState;
+const pendingCount = () => (db.role === 'owner' && serverOn() ? (dirtyOwner() ? Math.max(1, unsent()) : 0) : unsent());
 const items = kind => [...S.items.values()].filter(i => i.kind === kind && !i.archived);
 const jobs = (...st) => [...S.jobs.values()].filter(j => st.includes(j.status)).sort((a, b) => b.at.localeCompare(a.at));
 const buys = (...st) => [...S.buys.values()].filter(b => st.includes(b.status)).sort((a, b) => b.at.localeCompare(a.at));
@@ -73,6 +77,7 @@ function form(title, fields, onOk, okLabel = 'Save') {
   dlg.innerHTML = `<form><h2>${esc(title)}</h2>${fields.map(f => {
     const v = f.value == null ? '' : f.value;
     if (f.type === 'note') return f.pre ? `<p class="pre">${esc(f.label)}</p>` : p(f.label);
+    if (f.type === 'radios') return `<fieldset class="choices"><legend>${esc(f.label)}</legend>${f.options.map(([val, title, tag, sub]) => `<label class="choice"><input type="radio" name="${f.name}" value="${esc(val)}" required><span><b>${esc(title)}</b>${tag ? ` <b class="chip new">${esc(tag)}</b>` : ''}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`).join('')}</fieldset>`;
     if (f.type === 'select') return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map(([val, l]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
     if (f.type === 'textarea') return `<label>${esc(f.label)}<textarea name="${f.name}" rows="3"${f.required ? ' required' : ''}>${esc(v)}</textarea></label>`;
     if (f.type === 'password') return `<div class="pw"><label>${esc(f.label)}<input name="${f.name}" type="password"${f.digits ? ' inputmode="numeric" pattern="[0-9]*"' : ''} maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false"${f.required ? ' required' : ''}></label><button type="button" class="quiet" data-reveal="${f.name}" aria-pressed="false">Show</button></div>`;
@@ -506,6 +511,16 @@ const acts = {
   editRestr: id => editRestriction(id),
   endRestr: id => { const r = S.restrs.get(id), up = L.restrStatus(r, new Date()) === 'upcoming'; if (confirm(up ? `Cancel the scheduled restriction "${r.title}"?` : `End "${r.title}" now?`)) emit('restr.end', { id }); },
   liftAsk: id => liftAsk(id),
+  saveNow: async () => {
+    if (!db || !S || !pendingCount()) return;
+    if (serverOn()) {   // connected: save to the server now
+      net.problem = ''; await syncNow(true); render();
+      if (net.problem) alert(net.problem); else if (!pendingCount()) toast('Saved to the server.');
+      return;
+    }
+    await (saveMode() === 'copy' ? copyText() : sendFile());
+    render();   // the count and the greyed-out state follow straight away
+  },
   sound: () => { setSoundPref(!soundPref()); if (soundPref()) playSound('start', true); render(); },
   soundTest: kind => playSound(kind, true),
   badge: async () => {
@@ -582,6 +597,16 @@ const acts = {
       if (!dueOk(f.due) || !penaltyOk(f)) return false;
       emit('job.offer', { jobId: uid(), taskId: id, points: L.price(S, i, today()).points, period: L.periodKey(i.repeat, new Date()), note: f.note, due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
     }, 'Assign');
+  },
+  /* The owner records work that has already been done. There is nothing to assign or approve: it goes through
+     the same two steps as a worker's logged task (log, then rank) in one go, so the task closes with its points. */
+  logDone: id => {
+    const i = S.items.get(id), jobId = uid(), points = L.price(S, i, today()).points;
+    gradeForm({ title: i.title, points, fixedTitle: true }, f => {
+      if (!L.taskFree(S, i, new Date()) && i.repeat !== 'adhoc') return alert('That task is already taken for this period.');
+      decide({ id: uid(), at: new Date().toISOString(), type: 'job.log', d: { jobId, taskId: id, title: i.title, points, period: L.periodKey(i.repeat, new Date()), note: 'Logged by ' + OWN() } }, true);
+      emit('job.grade', { jobId, ...f });
+    });
   },
   terms: id => {
     const j = S.jobs.get(id);
@@ -747,16 +772,18 @@ const acts = {
     pinHash(f.pin, want.salt).then(h => { if (h !== want.hash) return alert('Wrong PIN.'); unlocked = true; lastActive = Date.now(); render(); });
   }, 'Unlock'),
   names: () => {
-    const opts = Object.entries(L.COLOURS).map(([id, c]) => [id, c.name]);
+    const opts = Object.entries(L.COLOURS).map(([id, c]) => [id, c.name]), saveOpts = [['file', 'Save a file'], ['copy', 'Copy the changes as text']];
     const el = form('Names and colours', [
       { name: 'ownerName', label: 'Owner name (shown to ' + WRK() + ')', value: S.ownerName, required: true },
       { name: 'workerName', label: 'Worker name', value: S.workerName, required: true },
       { name: 'ownerColour', label: 'Colour for the owner screens (this phone)', type: 'select', value: S.ownerColour, options: opts },
       { name: 'workerColour', label: 'Colour for the worker screens', type: 'select', value: S.workerColour, options: opts },
-      { type: 'note', label: "Choosing a colour previews it. " + WRK() + "'s phone changes after your next update." }
+      { name: 'ownerSave', label: 'Save button, without a server: on your phone', type: 'select', value: S.ownerSave, options: saveOpts },
+      { name: 'workerSave', label: 'Save button, without a server: on ' + WRK() + "'s phone", type: 'select', value: S.workerSave, options: saveOpts },
+      { type: 'note', label: "The save icon at the top of the screen saves to the server when one is connected. Without one it uses the choice above. Choosing a colour previews it. " + WRK() + "'s phone follows these choices after your next update." }
     ], f => {
       if (!f.ownerName.trim() || !f.workerName.trim()) return false;
-      emit('setup', { ownerName: f.ownerName.trim(), workerName: f.workerName.trim(), ownerColour: f.ownerColour, workerColour: f.workerColour });
+      emit('setup', { ownerName: f.ownerName.trim(), workerName: f.workerName.trim(), ownerColour: f.ownerColour, workerColour: f.workerColour, ownerSave: f.ownerSave, workerSave: f.workerSave });
     });
     for (const k of ['ownerColour', 'workerColour']) el.elements.namedItem(k).onchange = e => applyTheme(e.target.value);
     $('#dlg').addEventListener('close', () => applyTheme(), { once: true });
@@ -777,6 +804,21 @@ const acts = {
     })();
   }),
 
+  /* A reward costs more than the worker has: list the tasks they could take on to earn the difference, and let them
+     pick one. Taking it on is the same step as Accept task. Points arrive once the owner has ranked the work. */
+  earn: id => {
+    if (!rewardsOpen()) return;
+    const r = S.items.get(id), cost = L.price(S, r, today()).points, short = cost - (S.balance - S.reserved);
+    if (short <= 0) { alert('You have enough points for that now.'); return render(); }
+    const open = items('task').filter(t => L.taskFree(S, t, new Date())).map(t => ({ t, pts: L.price(S, t, today()).points }));
+    if (!open.length) return alert('There are no tasks to take on right now.');
+    // tasks that cover it on their own first (the smallest that does), then the rest, biggest first
+    open.sort((a, b) => (b.pts >= short) - (a.pts >= short) || (b.pts >= short ? a.pts - b.pts : b.pts - a.pts) || a.t.title.localeCompare(b.t.title));
+    form(`Earn points for ${r.title}`, [
+      { type: 'note', label: `You need ${pts(short)} more (${r.title} costs ${pts(cost)}; you have ${pts(S.balance - S.reserved)} free). Points arrive once ${OWN()} has ranked the work, so it may take more than one task.` },
+      { name: 'task', label: 'Choose a task to take on', type: 'radios', options: open.slice(0, 20).map(({ t, pts: p }) => [t.id, t.title, p >= short ? 'Enough on its own' : '', `+${pts(p)} \u00b7 ${howOften[t.repeat] || 'One-off'}${t.secs ? ' \u00b7 timer ' + dur(t) : ''}${t.details ? ' \u00b7 ' + t.details.slice(0, 80) : ''}`]) }
+    ], f => { if (!L.taskFree(S, S.items.get(f.task), new Date())) { alert('That task has just been taken.'); return false; } acts.take(f.task); }, 'Accept task');
+  },
   buy: id => {
     if (!rewardsOpen()) return;
     if (L.held(S, id, new Date())) { alert('That reward is unavailable for now.'); return render(); }
@@ -846,11 +888,11 @@ function itemCard(i) {
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Accept task', 'take', i.id);
-  else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` : btn('Ask to buy', 'buy', i.id); }
+  else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : btn('Ask to buy', 'buy', i.id); }
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
   return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>` + length, actions);
 }
@@ -907,6 +949,7 @@ const TAB_ICONS = {
   'Points': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
   'Sync': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
 };
+const SAVE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>';
 const EYE = { open: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   shut: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-7 0-11-7-11-7a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>' };
 const eyeBtn = (id, hidden, kind = 'hist') => `<button type="button" class="quiet eye" data-act="${kind}${hidden ? 'Show' : 'Hide'}" data-id="${esc(id)}" aria-label="${hidden ? 'Unhide this entry' : 'Hide this entry from the history'}" title="${hidden ? 'Unhide' : 'Hide from the history'}">${hidden ? EYE.open : EYE.shut}</button>`;
@@ -1146,6 +1189,21 @@ function restrHistory() {
   const toggle = count ? `<div class="stack" style="margin-bottom:10px">${btn(showHiddenRestr ? `Hide the ${count} hidden again` : `Show hidden (${count})`, 'restrToggle', '', 'quiet')}</div>` : '';
   return section('History', [toggle, ...(rows.length ? rows : ['<p class="empty">Everything here is hidden.</p>'])].filter(Boolean), '');
 }
+/* Header pill: a padlock and how many restrictions are active right now. Tapping it opens the Restrictions tab.
+   Both phones show it; scheduled ones that have not started are not counted. */
+/* Header save icon (a floppy disk) with the number of changes not saved yet. Greyed out and not tappable when there is nothing to save.
+   Tapping it saves the way this phone is set up to: to the server if connected, otherwise a file or copied text (the owner chooses, under Names and colours). */
+const saveMode = () => (db.role === 'owner' ? S.ownerSave : S.workerSave);
+function saveChip() {
+  const n = pendingCount(), how = serverOn() ? 'to the server' : saveMode() === 'copy' ? 'by copying the changes as text' : 'as a file';
+  const label = n ? `${n} unsaved change${n === 1 ? '' : 's'}. Save ${how}` : 'Nothing to save';
+  return `<button type="button" class="save-chip" data-act="saveNow" data-id="" aria-label="${label}" title="${label}"${n ? '' : ' disabled'}>${SAVE_ICON}${n ? `<b>${n}</b>` : ''}</button>`;
+}
+function restrChip() {
+  const n = restrs('active').length;
+  if (!n) return '';
+  return `<button type="button" class="restr-chip" data-act="tab" data-id="Restrictions" aria-label="${n} restriction${n === 1 ? '' : 's'} active. Open Restrictions">${TAB_ICONS.Restrictions.replace('width="22" height="22"', 'width="18" height="18"')}<b>${n}</b></button>`;
+}
 const restrs = status => [...S.restrs.values()].filter(r => L.restrStatus(r, new Date()) === status).sort((a, b) => a.start.localeCompare(b.start));
 /* Durations are typed and shown as "3w 4d 12h 30m" (w weeks, d days, h hours, m minutes, s seconds). */
 const DUR_HELP = 'Enter a length of time such as 90m, 1h 30m or 3w 4d 12h 30m (w weeks, d days, h hours, m minutes, s seconds, up to a year).';
@@ -1317,7 +1375,7 @@ function syncScreen() {
   <h2>Sounds</h2><p>Play a sound on this phone when a timer, restriction or penalty mode starts or finishes. It only plays while the app is open and the phone is not on silent.</p>
   <button type="button" role="switch" aria-checked="${soundPref()}" class="switch" data-act="sound" data-id=""><span>Timer sounds</span><b>${soundPref() ? 'On' : 'Off'}</b></button>
   <div class="stack">${btn('Play start sound', 'soundTest', 'start', 'quiet')}${btn('Play finished sound', 'soundTest', 'done', 'quiet')}</div>
-  <h2>Icon badge</h2><p>Shows on the app icon how many tasks are in progress, plus reward timers that are running (a task with a timer counts once). It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
+  <h2>Icon badge</h2><p>Shows a number on the app icon: tasks in progress, plus reward timers that are running (a task with a timer counts once), plus changes on this phone you have not saved or sent yet (the same count as the red number on the Sync tab). Close the app with unsaved changes and the icon keeps reminding you. It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
   <button type="button" role="switch" aria-checked="${badgePref()}" class="switch" data-act="badge" data-id=""><span>Icon badge</span><b>${badgePref() ? 'On' : 'Off'}</b></button>
   <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
   ${whatsNew()}
@@ -1328,6 +1386,13 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 57, title: 'Save icon in the header', items: [
+    ['new', 'worker', 'A floppy-disk icon at the top of every screen, left of the restrictions icon, shows how many changes are not saved yet. It is greyed out when there is nothing to save. Tap it to send them to ' + OWN() + ': to the server if you are connected, otherwise the way ' + OWN() + ' has chosen for your phone (a file, or the changes copied as text).'],
+    ['new', 'owner', 'A floppy-disk icon at the top of every screen, left of the restrictions icon, shows how many changes are not saved yet and is greyed out when there are none. Tap it to save to the server if you are connected, otherwise as a file or as copied text. Under Names and colours you choose which, separately for your phone and ' + WRK() + "'s."]] },
+  { v: 56, title: 'Restrictions in the header', items: [['new', 'both', 'When a restriction is active, a padlock with the number of active restrictions appears at the top of every screen. Tap it to go straight to the Restrictions tab.']] },
+  { v: 55, title: 'Earn the points for a reward', items: [['new', 'worker', 'A reward you cannot afford yet now has a Find tasks to earn it button. It lists the tasks you could take on, with the ones that cover the shortfall on their own first. Pick one and Accept task starts it.'], ['new', 'owner', WRK() + ' now has a Find tasks to earn it button on rewards they cannot afford yet. It lists the available tasks and lets them take one on from there. It works like Accept task.']] },
+  { v: 54, title: 'Icon badge shows unsaved changes', items: [['new', 'both', 'The number on the Home Screen icon now also counts changes on this phone that have not been saved or sent yet, the same as the red number on the Sync tab. It clears once you save, send or sync. It needs the Icon badge setting to be on.']] },
+  { v: 53, title: 'Log a task as done', items: [['new', 'owner', 'Each task on your list has a Log as done button for work ' + WRK() + ' has already done. You rank it straight away, the points are added and the task closes, with no assigning or approving first. ' + WRK() + ' sees it in their history after your next update.']] },
   { v: 52, title: 'Icons on the tab bar', items: [['new', 'both', 'Each tab along the bottom now has an icon above its name, and the count badges sit on the icons.']] },
   { v: 51, title: 'Paste boxes fill themselves in', items: [['new', 'both', 'When you open a paste box and your clipboard already holds an update, the box is filled in for you. Other copied text is never pasted in. Your iPhone may ask you to allow the paste.']] },
   { v: 50, title: 'Lengths of time', items: [
@@ -1449,11 +1514,11 @@ function render() {
   }
   const views = screens[db.role];
   if (!views[tab]) tab = Object.keys(views)[0];
-  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}`;
+  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="hr"><div class="chips">${saveChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
   const live = restrs('active').length;
   $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + (db.role === 'worker' && live && tab !== 'Restrictions' ? banner(`${live} restriction${live === 1 ? '' : 's'} active. See the Restrictions tab.`) : '') + views[tab]();
   filterRules();
-  const n = unsent();
+  const n = pendingCount();
   const must = jobs(...OPEN).filter(j => j.mandatory).length;
   const fines = db.role === 'owner' ? penaltiesDue().length + db.queue.length : 0; // things waiting in the Inbox
   const navEl = $('nav'), keepLeft = navEl.scrollLeft;
@@ -1504,7 +1569,8 @@ function soundStates() {
 /* ---------- icon badge, and alerts when the app is on screen no more ---------- */
 const badgePref = () => { try { return localStorage.getItem('task-track-badge') === '1'; } catch (e) { return false; } };
 const setBadgePref = on => { try { localStorage.setItem('task-track-badge', on ? '1' : '0'); } catch (e) { alert('This phone would not save the setting.'); } };
-const badgeCount = () => jobs('accepted', 'redo').length + [...S.buys.values()].filter(b => L.timerStatus(b, new Date()) === 'running').length;
+// Tasks in progress, plus reward timers running, plus changes on this phone that have not been saved or sent yet (the same figure as the red count on the Sync tab).
+const badgeCount = () => jobs('accepted', 'redo').length + [...S.buys.values()].filter(b => L.timerStatus(b, new Date()) === 'running').length + pendingCount();
 let badgeLast = -1;
 function updateBadge() {
   if (!db || !S || !badgePref() || !('setAppBadge' in navigator)) return;
@@ -1533,7 +1599,7 @@ function checkSounds() {
 
 /* Countdowns tick every second; a screen refresh happens when a restriction starts or ends. */
 let restrSig = '';
-const sigNow = () => (db && S ? [...S.restrs.values()].map(r => r.id + L.restrStatus(r, new Date())).join() + [...S.jobs.values(), ...S.buys.values()].filter(x => x.minutes).map(x => x.id + L.timerStatus(x, new Date())).join() : '');
+const sigNow = () => (db && S ? 'p' + pendingCount() + ' ' + [...S.restrs.values()].map(r => r.id + L.restrStatus(r, new Date())).join() + [...S.jobs.values(), ...S.buys.values()].filter(x => x.minutes).map(x => x.id + L.timerStatus(x, new Date())).join() : '');
 setInterval(() => {
   if (!db || !S) return;
   document.querySelectorAll('[data-until]').forEach(el => { el.textContent = left(el.dataset.until); });

@@ -58,6 +58,8 @@ The **History** list at the bottom of the Restrictions tab now shows every restr
 Hiding and deleting are private to you. The worker only ever sees active restrictions, so nothing changes for them. An internal record of the deleted entry stays inside your encrypted owner file, because the points history is rebuilt from it, but nothing in the app can show it again.
 
 ## Deadlines and mandatory tasks
+Tasks > Log as done is for work the worker has already done. It opens the ranking form; when you confirm, the points are added and the task closes, with no assigning or approving first. It follows the same once-a-day, weekly and monthly limits as everything else, and ad hoc tasks can be logged as often as you like.
+
 Tasks > Assign lets the owner set a date and time and mark the task mandatory. Change either later with Deadline / mandatory on the open task. Mandatory tasks go straight to the worker's to-do list in red, cannot be declined or given up, and are counted on the To do tab. A mandatory task with a deadline can carry a deduction. The worker sees the warning ("Miss this and lose N pts") until the deadline. If it is missed, only the owner sees it, under Penalties to confirm in the Inbox. Confirm (the amount can be changed) or Waive. Points move only on Confirm, and the worker sees it after the next update.
 - Import the worker's latest file before confirming. Work they marked done in time raises no penalty. If you confirm and then find it was on time, add the points back from the Points tab.
 - The "done" time comes from the worker's phone and is shown on the approval card.
@@ -96,6 +98,7 @@ The Rules tab holds themes (for example Cleaning) with items under each. Only th
 - Ad hoc tasks can be done any number of times, and are available again as soon as one is marked done. Each is ranked separately. When marking an ad hoc task (or "Something else") done, the worker can enter a number of times (up to 20). Each arrives as its own request, to be ranked or turned down on its own.
 - Weekly tasks reset on Monday. Pending purchases hold back points.
 - To pause a reward, tap **Make unavailable** and choose when it returns. It comes back by itself. Send an update so the worker sees it; both phones use their own clock.
+- A reward the worker cannot afford yet shows how many points are missing and a **Find tasks to earn it** button. It lists the tasks they could take on, with the ones that cover the shortfall on their own first. They pick one and tap **Accept task**, the same as on the Tasks tab. Points arrive once you have ranked the work.
 - Approving a purchase completes it. The worker is told when they next import your update, and the Rewards tab shows a badge until they tap **OK, got it**.
 - A request carries the price the worker saw. If your list says otherwise, the Inbox warns you.
 
@@ -129,7 +132,7 @@ If you use the sync server, **Sync > Alerts when the app is closed** makes your 
 - Without the server, a closed web app cannot alert you (see below).
 
 ## Icon badge
-**Sync > Icon badge** puts a number on the app icon: tasks in progress plus reward timers that are running (a task with a timer counts once). Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
+**Sync > Icon badge** puts a number on the app icon: tasks in progress, plus reward timers that are running (a task with a timer counts once), plus changes on this phone that have not been saved or sent yet (the same count as the red number on the Sync tab). Close the app with unsaved changes and the icon keeps reminding you; saving the owner file, sending your update or a server sync clears that part. Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
 
 ## Timers on tasks and rewards
 - When adding or editing a task or reward you can set a **Timer length** (leave it blank for no timer) and who starts it. Lengths are typed like `1h 30m` or `3w 4d 12h 30m`: see **Typing a length of time** below.
@@ -138,6 +141,13 @@ If you use the sync server, **Sync > Alerts when the app is closed** makes your 
 - **Countdown:** it shows on the card on both phones, and running or scheduled timers are listed under **Timers** at the top of your Inbox. A timer is a countdown only: the task can still be marked done at any time, and the reward is not taken away when it ends.
 - One-off tasks and the worker's suggestions have no timer.
 
+## Save icon (both phones)
+A floppy-disk icon sits at the top of every screen, to the left of the restrictions icon. Its number is how many changes this phone has not saved yet. It is greyed out and cannot be tapped when there is nothing to save.
+- **Connected to the server:** tapping it syncs now, so the changes go to the server straight away. (With a server, changes also go by themselves; the icon is for when you want to be sure, or the phone was offline.) The count means changes the server does not have yet, so saving a backup file by hand does not clear it.
+- **No server:** tapping it does the usual save for that phone: on the owner's phone Save owner file, on the worker's phone Save worker file, or, if you prefer, copying the changes as text.
+- **Choosing which (owner):** in Sync > Names and passwords > Edit names and colours, **Save button, without a server** is set separately for your phone and the worker's. The worker's phone follows your choice after your next update. The default is to save a file.
+- **Where else the number shows:** the red number on the Sync tab and the Home Screen icon badge use the same count.
+
 ## Restrictions
 A restriction takes no points. It asks the worker to do, or not do, something for a while (for example "No phone this evening").
 - **Owner:** the **Restrictions** tab holds your saved list (with groups and search). **Start** one now or later, or use **One-off restriction** for one you do not want to keep. Set how long it lasts (for example `2d 6h`), an end time, or neither (it then lasts until you end it). **Edit** or **End now** at any time.
@@ -145,6 +155,7 @@ A restriction takes no points. It asks the worker to do, or not do, something fo
 - **Penalties:** a penalty can now either deduct points or apply a restriction. Choose **What happens** when you add or edit it. **Apply** starts the restriction (you can set when) and takes no points. Linked to a rule, the worker sees "Break this and a restriction may apply".
 - **Worker:** a **Restrictions** tab (with a red count) and a red notice on other tabs show what is active, with the time left. They cannot dismiss one.
 - **Lifting early:** the worker taps **Ask to lift early** and offers either points or a different restriction in words, with its own end time. It arrives in your Inbox. **Approve** ends the restriction (and takes the points, or starts the new one-off restriction). **Amend** lets you change the points, the wording or the end time first. **Turn down** changes nothing and tells the worker, with your reason.
+- While any restriction is active, a padlock with the number of active restrictions shows in the header bar on both phones. Tap it to open the Restrictions tab. Scheduled ones that have not started are not counted.
 
 ## Penalty mode
 - On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off.
