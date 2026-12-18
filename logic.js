@@ -70,7 +70,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -88,7 +88,7 @@
     const old = s.restrs.get(d.id);
     if (old && old.endedAt && +new Date(old.endedAt) <= +new Date(at)) return; // already ended: cannot be edited back to life
     const start = iso(d.start, at), end = iso(d.end);
-    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), note: det(d.note), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces), noEarn: !!d.noEarn, noBuy: !!d.noBuy,
+    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), note: det(d.note), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces), noEarn: !!d.noEarn, noBuy: !!d.noBuy, untilJobs: Array.isArray(d.untilJobs) ? [...new Set(d.untilJobs.map(str).filter(Boolean))] : (old ? old.untilJobs : []),
       endedAt: old ? old.endedAt : '', lifted: old ? old.lifted : false, released: old ? old.released : +new Date(start) <= +new Date(at), at });
   }
 
@@ -234,7 +234,7 @@
         case 'hist.show': s.hiddenHist.delete(str(d.id)); break;
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
-        case 'fine.save': { const ids = [...new Set((Array.isArray(d.restrIds) ? d.restrIds : [d.restrId]).map(str).filter(Boolean))]; s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: ids[0] || '', restrIds: ids, deleted: !!d.deleted }); break; }
+        case 'fine.save': { const ids = [...new Set((Array.isArray(d.restrIds) ? d.restrIds : [d.restrId]).map(str).filter(Boolean))]; s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: ids[0] || '', restrIds: ids, taskIds: [...new Set((Array.isArray(d.taskIds) ? d.taskIds : []).map(str).filter(Boolean))], deleted: !!d.deleted }); break; }
         case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), secs: secsOf(d, 'secs', 'hours', 3600), noEarn: !!d.noEarn, noBuy: !!d.noBuy, deleted: !!d.deleted }); break;
         case 'restr.set': addRestr(s, d, e.at); break;
         case 'restr.go': { const r = s.restrs.get(d.id); if (r) r.released = true; break; }
@@ -243,13 +243,19 @@
           const secs = d.secs != null ? secsOf(d, 'secs') : Math.max(0, Math.min(10080, num(d.minutes))) * 60;
           const prevItem = s.items.get(d.id);
           s.items.set(d.id, { created: prevItem ? prevItem.created : e.at, id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), times: Math.max(1, Math.min(99, Math.floor(num(d.times)) || 1)), secs, minutes: secs / 60, mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
+        case 'item.skip': case 'item.unskip': {   // the owner marks this period's turn of a repeating task as not needed, or needed after all. The next period starts afresh.
+          const it = s.items.get(d.itemId); if (!it || !REPEATING.includes(it.repeat)) break;
+          const key = periodKey(it.repeat, e.at), set = s.skips.get(it.id) || new Set();
+          if (e.type === 'item.skip') set.add(key); else set.delete(key);
+          s.skips.set(it.id, set); break;
+        }
         case 'item.again': {   // the owner wants this repeating task done again in the same period; the earlier approval no longer counts
           const it = s.items.get(d.taskId); if (!it || !REPEATING.includes(it.repeat)) break;
           const key = periodKey(it.repeat, e.at); let hit = false;
           const here = [...s.jobs.values()].filter(j => j.taskId === it.id && j.status === 'done' && !j.voided && j.period === key);
           // wanted once: the one approval stops counting. Wanted several times: only the latest one does, so the count drops by one.
           for (const j of needs(it) > 1 ? here.sort((a, b) => (a.at > b.at) - (a.at < b.at)).slice(-1) : here) { j.voided = true; hit = true; }
-          if (hit) s.agains.set(it.id, { at: e.at, comment: det(d.comment) });
+          if (hit) { s.agains.set(it.id, { at: e.at, comment: det(d.comment) }); const sk = s.skips.get(it.id); if (sk) sk.delete(key); }
           break;
         }
         case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
@@ -299,6 +305,8 @@
             const stop = earnBlock(s, job.sentAt || job.at || e.at), award = stop ? 0 : Math.max(0, num(d.award));   // work done while a no-points restriction was active earns nothing
             set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback), noPoints: stop ? stop.title : '' });
             post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)${stop ? ` \u2013 no points: ${stop.title}` : ''}`);
+            // a restriction given along with tasks ends when the owner has confirmed every one of them as done
+            for (const r of s.restrs.values()) if (r.untilJobs && r.untilJobs.includes(job.id) && !r.endedAt && r.untilJobs.every(id => { const j = s.jobs.get(id); return j && j.status === 'done'; })) { r.endedAt = e.at; r.taskDone = true; }
           } break;
         case 'buy.decline': if (is(buy, 'pending')) set(buy, { status: 'declined', reason: str(d.reason) }); break;
         case 'buy.counter': if (is(buy, 'pending')) set(buy, { status: 'countered', cost: Math.max(0, num(d.cost)), reason: str(d.reason) }); break;
@@ -350,8 +358,10 @@
     const lastDone = done.reduce((m, j) => (j.at > m ? j.at : m), ''), want = needs(item);
     const count = done.filter(j => j.period === cur).length, prevCount = done.filter(j => j.period === prev).length;
     const a = state.agains.get(item.id), again = a && a.at > lastDone ? a : null;
-    const status = count >= want ? 'done' : (prevCount < want && item.created && +new Date(item.created) < +start) ? 'overdue' : 'todo';
-    return { status, lastDone, again, active: mine.some(j => TAKEN.includes(j.status)), period: cur, count, prevCount, times: want };
+    // a skipped period counts as met, so the task does not go overdue after it; the skip lasts for that period only
+    const skips = (state.skips && state.skips.get(item.id)) || new Set(), skipped = skips.has(cur), prevMet = prevCount >= want || skips.has(prev);
+    const status = count >= want ? 'done' : skipped ? 'skipped' : (!prevMet && item.created && +new Date(item.created) < +start) ? 'overdue' : 'todo';
+    return { status, skipped, lastDone, again, active: mine.some(j => TAKEN.includes(j.status)), period: cur, count, prevCount, times: want };
   }
   /* The reward's hold if it covers time t, else null. It lifts itself at `until`. */
   function held(state, itemId, t) {
