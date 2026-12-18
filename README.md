@@ -67,6 +67,10 @@ Late work without a deduction is only flagged. There are no notifications, so se
 ## Penalties (owner only)
 The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
 
+## Typing a length of time
+
+Every duration box takes letters for the units: `w` weeks, `d` days, `h` hours, `m` minutes and `s` seconds, for example `3w 4d 12h 30m`, `90m` or `45s`. Use each unit once, in any order; spaces and commas are optional and capitals are fine. A blank box means no timer, or a restriction that lasts until you lift it, and so does `0`. The longest length is a year (`365d`). A bare number such as `30` is refused, because it could mean minutes or hours. This covers task and reward timers, saved and one-off restrictions, and the give-up penalty. Countdowns use the same style. Lengths saved earlier carry over unchanged.
+
 ## What's new
 
 The Sync screen ends with a **What's new** list: one block per release, newest first, with older changes grouped by topic. The latest release is open and marked **New** until you tap a release. Each phone shows only what is relevant to it: notes about owner-only features are never shown on the worker's phone.
@@ -75,7 +79,7 @@ The Sync screen ends with a **What's new** list: one block per release, newest f
 
 - **Starting:** when the worker takes on a task you do not need to approve it. Your phone records it when it imports their file. The points are always the price on your own list (including any special offer), whatever the worker's file says.
 - **Progress:** on a task in progress the worker taps **Update progress**, picks how far along they are (0 to 100%) and can add a comment. You see the bar and the latest comments on the task card, on your **Inbox** under the worker's name, with no approval. Their other phones see them after your next update.
-- **Giving up:** the worker taps **Give up** (not available on mandatory tasks) and you decide. **Approve** closes it with no penalty. **Approve with penalty** lets you deduct points, apply a saved restriction or a one-off one (name, what to do, how many hours), and add a note. The worker sees the deduction or the restriction after your next update.
+- **Giving up:** the worker taps **Give up** (not available on mandatory tasks) and you decide. **Approve** closes it with no penalty. **Approve with penalty** lets you deduct points, apply a saved restriction or a one-off one (name, what to do, how long it lasts, for example `2d 6h`), and add a note. The worker sees the deduction or the restriction after your next update.
 - **Ranking:** finished tasks are ranked, not graded: the button is **Rank**, with accuracy and completeness, and the points to award.
 
 ## Names
@@ -126,15 +130,15 @@ If you use the sync server, **Sync > Alerts when the app is closed** makes your 
 **Sync > Icon badge** puts a number on the app icon: tasks in progress plus reward timers that are running (a task with a timer counts once). Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
 
 ## Timers on tasks and rewards
-- When adding or editing a task or reward you can set a **Duration in minutes** (0 = no timer) and who starts it.
-- **The worker chooses:** after they take a task, or once a reward purchase is approved, they tap **Start N min timer**. It cannot be stopped. Their phone counts down at once. Your phone records the start by itself, with no further approval, the next time you import their file (or by the server), and counts down from the time they pressed it.
+- When adding or editing a task or reward you can set a **Timer length** (leave it blank for no timer) and who starts it. Lengths are typed like `1h 30m` or `3w 4d 12h 30m`: see **Typing a length of time** below.
+- **The worker chooses:** after they take a task, or once a reward purchase is approved, they tap **Start 30m timer** (the length shows on the button). It cannot be stopped. Their phone counts down at once. Your phone records the start by itself, with no further approval, the next time you import their file (or by the server), and counts down from the time they pressed it.
 - **Fixed time:** the timer starts by itself at the time of day you set, on the day the task is taken or the reward approved. If that time has already passed, it starts straight away. The worker cannot start or stop it.
 - **Countdown:** it shows on the card on both phones, and running or scheduled timers are listed under **Timers** at the top of your Inbox. A timer is a countdown only: the task can still be marked done at any time, and the reward is not taken away when it ends.
 - One-off tasks and the worker's suggestions have no timer.
 
 ## Restrictions
 A restriction takes no points. It asks the worker to do, or not do, something for a while (for example "No phone this evening").
-- **Owner:** the **Restrictions** tab holds your saved list (with groups and search). **Start** one now or later, or use **One-off restriction** for one you do not want to keep. Set how long it lasts in hours, an end time, or neither (it then lasts until you end it). **Edit** or **End now** at any time.
+- **Owner:** the **Restrictions** tab holds your saved list (with groups and search). **Start** one now or later, or use **One-off restriction** for one you do not want to keep. Set how long it lasts (for example `2d 6h`), an end time, or neither (it then lasts until you end it). **Edit** or **End now** at any time.
 - **Scheduled:** one with a start time in the future is shown only to you. It is held back from the worker's file until it starts. When the start time passes while your app is open, it is released and counts as a change to send (the Sync tab shows it, or it goes by itself if you use the server). If your app was closed, this happens the next time you open it, and the worker's countdown still ends at the time you set.
 - **Penalties:** a penalty can now either deduct points or apply a restriction. Choose **What happens** when you add or edit it. **Apply** starts the restriction (you can set when) and takes no points. Linked to a rule, the worker sees "Break this and a restriction may apply".
 - **Worker:** a **Restrictions** tab (with a red count) and a red notice on other tabs show what is active, with the time left. They cannot dismiss one.

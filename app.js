@@ -367,16 +367,16 @@ function itemForm(kind, id, preset, after) {
     { name: 'details', label: task ? 'What does "done properly" look like?' : 'Details', type: 'textarea', value: i.details },
     { name: 'points', label: task ? 'Points earned' : 'Points cost', type: 'number', value: i.points, required: true },
     { name: 'repeat', label: 'How often', type: 'select', value: i.repeat || 'once', options: repeatOptions(kind) },
-    { name: 'minutes', label: 'Duration in minutes (optional, 0 = no timer)', type: 'number', value: i.minutes || 0 },
+    { name: 'duration', label: 'Timer length (optional, e.g. 1h 30m; blank = no timer)', type: 'text', value: L.fmtDuration(i.secs || 0) },
     { name: 'mode', label: 'When does the timer start?', type: 'select', value: i.mode || 'worker', options: [['worker', `${S.workerName} chooses when to start it`], ['fixed', 'At a fixed time of day']] },
     { name: 'fixedAt', label: 'Fixed start time (only if fixed)', type: 'time', value: i.fixedAt || '' },
     ...groupFields(items(kind), i.group)
   ], f => {
-    const m = Number(f.minutes || 0);
-    if (!Number.isInteger(m) || m < 0 || m > 10080) { alert('Enter a whole number of minutes, from 0 to 10,080.'); return false; }
-    if (m > 0 && f.mode === 'fixed' && !f.fixedAt) { alert('Choose the fixed start time, or let ' + WRK() + ' choose.'); return false; }
+    const secs = L.parseDuration(f.duration);
+    if (secs === null) { alert(DUR_HELP + ' Or leave it blank for no timer.'); return false; }
+    if (secs > 0 && f.mode === 'fixed' && !f.fixedAt) { alert('Choose the fixed start time, or let ' + WRK() + ' choose.'); return false; }
     if (after) after();
-    emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat: f.repeat, minutes: m, mode: f.mode, fixedAt: m > 0 && f.mode === 'fixed' ? f.fixedAt : '', group: pickGroup(f, items(kind)) });
+    emit('item.save', { id: id || uid(), kind, title: f.title.trim(), details: f.details.trim(), points: f.points, repeat: f.repeat, secs, minutes: Math.ceil(secs / 60), mode: f.mode, fixedAt: secs > 0 && f.mode === 'fixed' ? f.fixedAt : '', group: pickGroup(f, items(kind)) });
   });
 }
 function gradeForm(j, done, editTitle) {
@@ -493,7 +493,7 @@ const acts = {
   newRestrTpl: () => restrTplForm(), editRestrTpl: id => restrTplForm(id),
   delRestrTpl: id => { const x = S.restrList.get(id); if (confirm(`Delete "${x.title}" from the saved list? Restrictions already running carry on.`)) emit('restr.save', { ...x, deleted: true }); },
   startRestr: id => startRestriction(S.restrList.get(id)),
-  oneOffRestr: () => startRestriction({ title: '', details: '', hours: 0 }, { oneOff: true }),
+  oneOffRestr: () => startRestriction({ title: '', details: '', secs: 0 }, { oneOff: true }),
   editRestr: id => editRestriction(id),
   endRestr: id => { const r = S.restrs.get(id), up = L.restrStatus(r, new Date()) === 'upcoming'; if (confirm(up ? `Cancel the scheduled restriction "${r.title}"?` : `End "${r.title}" now?`)) emit('restr.end', { id }); },
   liftAsk: id => liftAsk(id),
@@ -509,7 +509,7 @@ const acts = {
   },
   startTimer: id => {
     const x = S.jobs.get(id) || S.buys.get(id);
-    if (confirm(`Start the ${x.minutes} minute timer for "${x.title}" now? It cannot be stopped once it is running.`)) ask('item.start', S.jobs.has(id) ? { jobId: id } : { buyId: id });
+    if (confirm(`Start the ${dur(x)} timer for "${x.title}" now? It cannot be stopped once it is running.`)) ask('item.start', S.jobs.has(id) ? { jobId: id } : { buyId: id });
   },
   reqLift: id => reqLift(id),
   delFine: id => { const x = S.fines.get(id); if (confirm(`Delete "${x.title}" from the list? Past deductions are kept.`)) emit('fine.save', { ...x, deleted: true }); },
@@ -675,7 +675,7 @@ const acts = {
       { name: 'restrId', label: 'Restriction to apply', type: 'select', value: '', options: [['', 'None'], ...saved.map(x => [x.id, x.title]), ['new', 'A one-off restriction (fill in below)']] },
       { name: 'title', label: 'One-off restriction name' },
       { name: 'details', label: 'What ' + WRK() + ' must do or not do (one-off)', type: 'textarea' },
-      { name: 'hours', label: 'Restriction lasts (whole hours; blank = its saved length, 0 = until you lift it)', type: 'number' },
+      { name: 'duration', label: 'Restriction lasts (e.g. 2d 6h; blank = its saved length, 0 = until you lift it)', type: 'text' },
       { name: 'note', label: 'Note (optional, ' + WRK() + ' will see it)' }
     ], f => {
       const n = Number(f.points || 0), pick = f.restrId || '', note = f.note.trim();
@@ -683,11 +683,11 @@ const acts = {
       let tpl = null, title = '', details = '';
       if (pick === 'new') { title = f.title.trim(); details = f.details.trim(); if (!title) { alert('Enter a name for the one-off restriction.'); return false; } }
       else if (pick) { tpl = S.restrList.get(pick); if (!tpl || tpl.deleted) { alert('That restriction has been deleted. Choose another.'); return false; } title = tpl.title; details = tpl.details; }
-      const hours = f.hours === '' || f.hours == null ? (tpl && tpl.hours) || 0 : Number(f.hours);
-      if (!Number.isInteger(hours) || hours < 0) { alert('Enter a whole number of hours, 0 or more.'); return false; }
+      const secs = f.duration.trim() === '' ? (tpl && tpl.secs) || 0 : L.parseDuration(f.duration);
+      if (secs === null) { alert(DUR_HELP); return false; }
       decide(r, true);
       if (n > 0) emit('adjust', { amount: -n, reason: `Gave up: ${j.title}${note ? ` (${note})` : ''}` });
-      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details: [details, note].filter(Boolean).join('\n\n'), start: start.toISOString(), end: hours > 0 ? new Date(+start + hours * 3600000).toISOString() : '', oneOff: pick === 'new' }); }
+      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details: [details, note].filter(Boolean).join('\n\n'), start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: pick === 'new' }); }
     }, 'Approve and apply');
   },
   reqRedo: id => { const r = queued(id); form('Send back to redo', [{ name: 'feedback', label: 'What needs fixing?', type: 'textarea', required: true }], f => { decide(r, true); emit('job.redo', { jobId: r.d.jobId, feedback: f.feedback }); }, 'Send back'); },
@@ -842,17 +842,17 @@ function itemCard(i) {
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Accept task', 'take', i.id);
   else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` : btn('Ask to buy', 'buy', i.id); }
-  const length = i.minutes ? `<small>Timer: ${i.minutes} min, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
+  const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
   return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>` + length, actions);
 }
 /* A countdown for a task or reward with a duration. Both phones count down from the same start time. */
 function timerLine(x) {
   if (!x.minutes) return '';
   const st = L.timerStatus(x, new Date()), end = L.timerEnd(x);
-  if (st === 'running') return `<p class="due"><b class="count" data-until="${end.toISOString()}">${left(end)}</b> left on the ${x.minutes} min timer</p>`;
-  if (st === 'scheduled') return `<p class="due">${x.minutes} min timer starts ${esc(when(x.timer.start))}</p>`;
-  if (st === 'ended') return `<small>${x.minutes} min timer finished ${esc(when(end))}</small>`;
-  return `<small>${x.minutes} min timer: ${x.mode === 'fixed' ? `starts at ${esc(x.fixedAt)} on the day` : 'not started yet'}</small>`;
+  if (st === 'running') return `<p class="due"><b class="count" data-until="${end.toISOString()}">${left(end)}</b> left on the ${dur(x)} timer</p>`;
+  if (st === 'scheduled') return `<p class="due">${dur(x)} timer starts ${esc(when(x.timer.start))}</p>`;
+  if (st === 'ended') return `<small>${dur(x)} timer finished ${esc(when(end))}</small>`;
+  return `<small>${dur(x)} timer: ${x.mode === 'fixed' ? `starts at ${esc(x.fixedAt)} on the day` : 'not started yet'}</small>`;
 }
 const canStart = x => x.minutes > 0 && x.mode === 'worker' && !x.timer;
 const progressLine = j => {
@@ -868,7 +868,7 @@ function jobCard(j) {
   else if (owner && OPEN.includes(j.status)) a = btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
   else if (!owner && j.status === 'offered') a = btn('Accept', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
   else if (!owner && L.expired(j, new Date())) a = j.extension ? `<span class="empty">Extension to ${esc(when(j.extension))} requested</span>` : btn('Request extension', 'extend', j.id) + btn('Mark as failed', 'fail', j.id, 'quiet');
-  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + btn('Update progress', 'progress', j.id, 'quiet') + (canStart(j) ? btn(`Start ${j.minutes} min timer`, 'startTimer', j.id) : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
+  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + btn('Update progress', 'progress', j.id, 'quiet') + (canStart(j) ? btn(`Start ${dur(j)} timer`, 'startTimer', j.id) : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
   if (owner && j.status === 'failed' && !j.penaltyDue && !j.resent) a = btn('Send again', 'resend', j.id, 'quiet');
   const value = j.status === 'done' ? `+${pts(j.award)}` : (j.points ? pts(j.points) : 'To be valued');
   return card(j.title, value, (j.mandatory ? tag : '') + `<small>${label}${j.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(j.at)}</small>` + dueLine(j, j.sentAt) + (['offered', 'accepted', 'redo', 'submitted'].includes(j.status) ? timerLine(j) : '') + progressLine(j) + p(j.note) + (j.feedback ? p('Feedback: ' + j.feedback) : ''), a, j.mandatory && !['done', 'rejected', 'withdrawn', 'failed'].includes(j.status) ? 'mandatory' : '');
@@ -880,7 +880,7 @@ function buyCard(b) {
   if (owner && b.status === 'pending') a = btn('Approve', 'approve', b.id) + btn('Change price', 'counter', b.id, 'quiet') + btn('Decline', 'declineBuy', b.id, 'quiet');
   else if (!owner && b.status === 'countered' && !b.agreeing) a = (L.locked(S, new Date()) ? '' : btn('Accept price', 'agree', b.id)) + btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && b.status === 'pending') a = btn('Cancel', 'cancelBuy', b.id, 'quiet');
-  else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${b.minutes} min timer`, 'startTimer', b.id);
+  else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${dur(b)} timer`, 'startTimer', b.id);
   return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(b.at)}</small>` + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
 }
 /* Owner only: a line can be hidden from the list with the closed eye. That only hides the line, the points stay.
@@ -1126,10 +1126,12 @@ function restrHistory() {
   return section('History', [toggle, ...(rows.length ? rows : ['<p class="empty">Everything here is hidden.</p>'])].filter(Boolean), '');
 }
 const restrs = status => [...S.restrs.values()].filter(r => L.restrStatus(r, new Date()) === status).sort((a, b) => a.start.localeCompare(b.start));
+/* Durations are typed and shown as "3w 4d 12h 30m" (w weeks, d days, h hours, m minutes, s seconds). */
+const DUR_HELP = 'Enter a length of time such as 90m, 1h 30m or 3w 4d 12h 30m (w weeks, d days, h hours, m minutes, s seconds, up to a year).';
+const dur = x => L.fmtDuration(Math.round((x.minutes || 0) * 60));
 const left = until => {
-  let s = Math.max(0, Math.floor((new Date(until) - Date.now()) / 1000));
-  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); s %= 60;
-  return d ? `${d} d ${h} h ${m} min` : h ? `${h} h ${m} min ${String(s).padStart(2, '0')} s` : `${m} min ${String(s).padStart(2, '0')} s`;
+  const s = Math.max(0, Math.floor((new Date(until) - Date.now()) / 1000));
+  return L.fmtDuration(s >= 86400 ? s - s % 60 : s) || '0s';   // seconds only matter in the last day
 };
 const localInput = iso => { if (!iso) return ''; const d = new Date(iso), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
 const remaining = r => r.end ? `<p class="due"><b class="count" data-until="${esc(r.end)}">${left(r.end)}</b> left (until ${esc(when(r.end))})</p>` : '<p class="due">No end time: it lasts until ' + OWN() + ' lifts it.</p>';
@@ -1156,7 +1158,7 @@ function restrCard(r) {
   return card(r.title, badge, body, a, cls);
 }
 function restrictionsScreen() {
-  const cardOf = x => card(x.title, x.hours ? `${x.hours} h` : 'Until lifted', p(x.details), btn('Start', 'startRestr', x.id) + btn('Edit', 'editRestrTpl', x.id, 'quiet') + btn('Delete', 'delRestrTpl', x.id, 'quiet'));
+  const cardOf = x => card(x.title, x.secs ? L.fmtDuration(x.secs) : 'Until lifted', p(x.details), btn('Start', 'startRestr', x.id) + btn('Edit', 'editRestrTpl', x.id, 'quiet') + btn('Delete', 'delRestrTpl', x.id, 'quiet'));
   return `<div class="stack">${btn('One-off restriction', 'oneOffRestr')}${btn('New saved restriction', 'newRestrTpl', '', 'quiet')}</div>` +
     section('Active now', restrs('active').map(restrCard), 'None active.') +
     section('Scheduled (only you can see these)', restrs('upcoming').map(restrCard), 'None scheduled.') +
@@ -1173,12 +1175,13 @@ function restrTplForm(id) {
   form(id ? 'Edit saved restriction' : 'New saved restriction', [
     { name: 'title', label: 'Restriction', value: x.title, required: true },
     { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea', value: x.details },
-    { name: 'hours', label: 'Usually lasts (whole hours, 0 = until you lift it)', type: 'number', value: x.hours || 0 },
+    { name: 'duration', label: 'Usually lasts (e.g. 2d 6h; blank = until you lift it)', type: 'text', value: L.fmtDuration(x.secs || 0) },
     ...groupFields(restrList(), x.group)
   ], f => {
-    const h = Number(f.hours || 0);
-    if (!f.title.trim() || !Number.isInteger(h) || h < 0) { alert('Enter a name and a whole number of hours, 0 or more.'); return false; }
-    emit('restr.save', { id: id || uid(), title: f.title.trim(), details: f.details.trim(), hours: h, group: pickGroup(f, restrList()) });
+    const secs = L.parseDuration(f.duration);
+    if (!f.title.trim()) { alert('Enter a name.'); return false; }
+    if (secs === null) { alert(DUR_HELP + ' Or leave it blank for until you lift it.'); return false; }
+    emit('restr.save', { id: id || uid(), title: f.title.trim(), details: f.details.trim(), secs, hours: Math.ceil(secs / 3600), group: pickGroup(f, restrList()) });
   });
 }
 /* Start a restriction now or later: from the saved list, from a penalty, or as a one-off. */
@@ -1187,18 +1190,18 @@ function startRestriction(tpl, ctx = {}) {
     ...(ctx.oneOff ? [{ name: 'title', label: 'Restriction', required: true }, { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea' }] : []),
     { type: 'note', label: ctx.penalty ? `${ctx.rule ? `Rule broken: ${ctx.rule.title}. ` : ''}No points are deducted. ${S.workerName} sees the restriction and the time left.` : `${S.workerName} sees it once it has started, with the time left. Scheduled ones stay hidden from them until then.` },
     { name: 'start', label: 'Starts at (leave blank to start now)', type: 'datetime-local' },
-    { name: 'hours', label: 'Lasts for (whole hours, 0 = until you lift it)', type: 'number', value: tpl.hours || 0 },
-    { name: 'end', label: 'Or ends at (optional, replaces the hours)', type: 'datetime-local' },
+    { name: 'duration', label: 'Lasts for (e.g. 2d 6h; blank = until you lift it)', type: 'text', value: L.fmtDuration(tpl.secs || 0) },
+    { name: 'end', label: 'Or ends at (optional, replaces the length)', type: 'datetime-local' },
     { name: 'note', label: 'Note (optional, ' + WRK() + ' will see it)' }
   ], f => {
-    const title = ctx.oneOff ? f.title.trim() : tpl.title, hours = Number(f.hours || 0);
+    const title = ctx.oneOff ? f.title.trim() : tpl.title, secs = L.parseDuration(f.duration);
     if (!title) { alert('Enter a name for the restriction.'); return false; }
-    if (!Number.isInteger(hours) || hours < 0) { alert('Enter a whole number of hours, 0 or more.'); return false; }
+    if (secs === null) { alert(DUR_HELP + ' Or leave it blank for until you lift it.'); return false; }
     if (f.start && new Date(f.start) < new Date(Date.now() - 60000)) { alert('That start time has passed. Leave it blank to start now.'); return false; }
     const start = f.start ? new Date(f.start) : new Date();
     let end = '';
     if (f.end) { end = new Date(f.end); if (!(end > start)) { alert('The end time must be after it starts.'); return false; } }
-    else if (hours > 0) end = new Date(+start + hours * 3600000);
+    else if (secs > 0) end = new Date(+start + secs * 1000);
     emit('restr.set', { id: uid(), title, details: [ctx.oneOff ? f.details.trim() : tpl.details, f.note.trim()].filter(Boolean).join('\n\n'), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: !!ctx.oneOff });
   }, 'Start');
 }
@@ -1304,6 +1307,9 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 50, title: 'Lengths of time', items: [
+    ['change', 'both', 'Every length of time is now typed with units: w weeks, d days, h hours, m minutes, s seconds. For example 3w 4d 12h 30m, 90m or 45s. Countdowns use the same style.'],
+    ['new', 'owner', 'Timers and restrictions can now last up to a year. Lengths you saved before carry over unchanged.']] },
   { v: 49, title: "What's new", items: [
     ['new', 'both', 'This list on the Sync screen summarises each release. The latest is marked New until you tap a release.']] },
   { v: 48, title: 'Starting, progress and ranking', items: [

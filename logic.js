@@ -4,6 +4,23 @@
   'use strict';
   const num = v => (Number.isFinite(+v) ? Math.round(+v) : 0);
   const str = v => String(v == null ? '' : v).slice(0, 500);
+  /* Durations are typed as, for example, "3w 4d 12h 30m" (w weeks, d days, h hours, m minutes, s seconds), in any order,
+     each unit at most once. Blank or "0" means none. Returns whole seconds, or null if it cannot be read or is over a year. */
+  const DUR_UNITS = [['w', 604800], ['d', 86400], ['h', 3600], ['m', 60], ['s', 1]], MAX_DURATION = 31536000;
+  function parseDuration(text, max = MAX_DURATION) {
+    const t = String(text == null ? '' : text).trim().toLowerCase();
+    if (t === '' || t === '0') return 0;
+    const seen = new Set(); let total = 0;
+    const rest = t.replace(/(\d+)\s*([wdhms])/g, (_, n, u) => { if (seen.has(u)) return '!'; seen.add(u); total += Number(n) * Object.fromEntries(DUR_UNITS)[u]; return ' '; });
+    if (rest.replace(/[\s,]/g, '') !== '' || !seen.size || !Number.isFinite(total) || total > max) return null;
+    return total;
+  }
+  function fmtDuration(secs) {
+    let n = Math.max(0, Math.round(+secs || 0)); const out = [];
+    for (const [u, v] of DUR_UNITS) { const k = Math.floor(n / v); if (k) { out.push(k + u); n -= k * v; } }
+    return out.join(' ');
+  }
+  const secsOf = (d, secsKey, oldKey, oldUnit) => (d[secsKey] != null ? Math.max(0, Math.min(MAX_DURATION, num(d[secsKey]))) : Math.max(0, num(d[oldKey])) * oldUnit);
   const pad = n => String(n).padStart(2, '0');
   const day = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
@@ -190,12 +207,13 @@
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
         case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: str(d.restrId), deleted: !!d.deleted }); break;
-        case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), hours: Math.max(0, num(d.hours)), deleted: !!d.deleted }); break;
+        case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), secs: secsOf(d, 'secs', 'hours', 3600), deleted: !!d.deleted }); break;
         case 'restr.set': addRestr(s, d, e.at); break;
         case 'restr.go': { const r = s.restrs.get(d.id); if (r) r.released = true; break; }
         case 'restr.end': { const r = s.restrs.get(d.id); if (r && !r.endedAt) r.endedAt = e.at; break; }
         case 'item.save':
-          s.items.set(d.id, { id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), minutes: Math.max(0, Math.min(10080, num(d.minutes))), mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
+          const secs = d.secs != null ? secsOf(d, 'secs') : Math.max(0, Math.min(10080, num(d.minutes))) * 60;
+          s.items.set(d.id, { id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), secs, minutes: secs / 60, mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
         case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
         case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
         case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to) }); break;
@@ -288,6 +306,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
+  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
