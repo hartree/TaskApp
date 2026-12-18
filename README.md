@@ -68,6 +68,7 @@ Late work without a deduction is only flagged. There are no notifications, so se
 
 ## Penalties (owner only)
 The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
+**Missed tasks:** the **Missed** button on a task in your Tasks list is for a task that wasn't done in time. Tick one or more penalties (and add a note). Points penalties come off at once. If any of them apply restrictions, a second box asks how long each lasts, pre-filled with its saved length (`0` = until you lift it), with one comment for the worker. A restriction in two chosen penalties starts once.
 A penalty can apply points or one or more saved restrictions (tick as many as you like in the penalty form). Applying one with several restrictions starts them all together, each for its own saved length, with an optional start time and one comment for the worker. If a rule is linked to such a penalty, the owner's form for a rule the worker says was broken fills in the first restriction and ticks the others.
 
 ## Type (several installs)
@@ -78,6 +79,16 @@ The **type** is an optional name for one install, for example `Smith house`. It 
 - **In saved files:** the owner file is `task-track-owner-smith-house.txt` and a worker file is `task-track-worker-1a2b-smith-house.txt` (letters and digits only, lower case). With no type the names are unchanged, `task-track-owner.txt` and `task-track-worker-1a2b.txt`. Several installs can then share one folder without overwriting each other.
 - **On a server:** each type is its own install, with its own owner file, workers and invite codes. A phone joins the type it was set up with (capitals and extra spaces are ignored). While connected the type cannot be edited; Disconnect first. See `server/README.md`.
 - **A wrong file:** a file from a different install is refused as before, and the message now names its type.
+
+## Done, overdue and still to do (repeating tasks)
+Daily, weekly and monthly tasks are expected once in each period: a day, a week from **Monday to Sunday**, or a calendar month. The app works out where each one stands from when it was last **approved as done**:
+- **Done:** approved in the current period.
+- **Overdue:** not done in the period before, and not done since. A task made during the current period is not overdue yet.
+- **Still to do:** wanted this period, not done yet, and not overdue.
+
+Each task card shows this, with when it was last done. The worker's **To do** screen and the owner's **Inbox** have an **Overdue tasks** list and a **Still to do** list (a task the worker already has open or has handed in is left out). The owner's lists have **Assign**, **Log as done** and, for overdue ones, **Missed**.
+
+**Do this again (owner):** on a task that is done this period. It makes the earlier approval stop counting, so the task has to be done again in the same period, with an optional comment shown to the worker. It then follows the usual rules, so if it is not done by the end of the period it becomes overdue. Points already given are not taken back; change them under Points if you want to.
 
 ## Typing a length of time
 
@@ -172,7 +183,7 @@ A wrong PIN or passphrase does not close its box. You get a message, the box is 
 A floppy-disk icon sits at the top of every screen, to the left of the restrictions icon. Its number is how many changes this phone has not saved yet. It is greyed out and cannot be tapped when there is nothing to save.
 - **Connected to the server:** tapping it syncs now, so the changes go to the server straight away. (With a server, changes also go by themselves; the icon is for when you want to be sure, or the phone was offline.) The count means changes the server does not have yet, so saving a backup file by hand does not clear it.
 - **No server:** tapping it does the usual save for that phone: on the owner's phone Save owner file, on the worker's phone Save worker file, or, if you prefer, copying the changes as text.
-- **Choosing which (owner):** in Settings > Names and passwords > Edit names and colours, **Save button, without a server** is set separately for your phone and the worker's. The worker's phone follows your choice after your next update. The default is to save a file.
+- **Choosing which (owner):** in Settings > Names and passwords > Edit names and colours, **Save button, without a server** is set separately for your phone and the worker's. The worker's phone follows your choice after your next update. The default is to save a file on the owner's phone and to copy the changes as text on the worker's. A choice already made in that dialog is kept.
 - **Where else the number shows:** the red number on the Settings tab and the Home Screen icon badge use the same count.
 
 ## Telling about a broken rule

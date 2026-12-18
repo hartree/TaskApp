@@ -24,6 +24,14 @@
   const pad = n => String(n).padStart(2, '0');
   const day = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
+  /* Daily, weekly (Monday to Sunday) and monthly (a calendar month) tasks are expected once in each period. */
+  const REPEATING = ['daily', 'weekly', 'monthly'];
+  function periodStart(repeat, date) {
+    const d = new Date(date); d.setHours(0, 0, 0, 0);
+    if (repeat === 'weekly') d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    if (repeat === 'monthly') d.setDate(1);
+    return d;
+  }
   function periodKey(repeat, date) {
     const d = new Date(date);
     if (repeat === 'daily') return day(d);
@@ -52,7 +60,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'file', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -201,7 +209,7 @@
       const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
       const set = (x, patch) => Object.assign(x, patch, { at: e.at });
       switch (e.type) {
-        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); s.ownerSave = d.ownerSave === 'copy' ? 'copy' : 'file'; s.workerSave = d.workerSave === 'copy' ? 'copy' : 'file'; if (d.profile !== undefined) s.profile = str(d.profile).trim().replace(/\s+/g, ' ').slice(0, 40); break;
+        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); s.ownerSave = d.ownerSave === 'copy' ? 'copy' : 'file'; s.workerSave = d.workerSave === 'file' ? 'file' : 'copy'; if (d.profile !== undefined) s.profile = str(d.profile).trim().replace(/\s+/g, ' ').slice(0, 40); break;
         case 'restr.hide': s.hiddenRestr.add(str(d.id)); break;      // only tidies the owner's history list
         case 'restr.show': s.hiddenRestr.delete(str(d.id)); break;
         case 'restr.purge': {                                         // an ended restriction is deleted for good; the points it moved stay
@@ -220,7 +228,15 @@
         case 'restr.end': { const r = s.restrs.get(d.id); if (r && !r.endedAt) r.endedAt = e.at; break; }
         case 'item.save':
           const secs = d.secs != null ? secsOf(d, 'secs') : Math.max(0, Math.min(10080, num(d.minutes))) * 60;
-          s.items.set(d.id, { id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), secs, minutes: secs / 60, mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
+          const prevItem = s.items.get(d.id);
+          s.items.set(d.id, { created: prevItem ? prevItem.created : e.at, id: str(d.id), kind: d.kind === 'reward' ? 'reward' : 'task', title: str(d.title), group: str(d.group), details: str(d.details), points: Math.max(0, num(d.points)), repeat: str(d.repeat), secs, minutes: secs / 60, mode: d.mode === 'fixed' ? 'fixed' : 'worker', fixedAt: /^\d\d:\d\d$/.test(d.fixedAt || '') ? d.fixedAt : '', archived: !!d.archived }); break;
+        case 'item.again': {   // the owner wants this repeating task done again in the same period; the earlier approval no longer counts
+          const it = s.items.get(d.taskId); if (!it || !REPEATING.includes(it.repeat)) break;
+          const key = periodKey(it.repeat, e.at); let hit = false;
+          for (const j of s.jobs.values()) if (j.taskId === it.id && j.status === 'done' && !j.voided && j.period === key) { j.voided = true; hit = true; }
+          if (hit) s.agains.set(it.id, { at: e.at, comment: det(d.comment) });
+          break;
+        }
         case 'theme.save': s.themes.set(d.id, { id: str(d.id), title: str(d.title), deleted: !!d.deleted }); break;
         case 'rule.save': s.rules.set(d.id, { id: str(d.id), fineId: str(d.fineId), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break;
         case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to) }); break;
@@ -296,7 +312,20 @@
     // Ad hoc: no limit. Only hidden while one is still open, to avoid accidental doubles.
     if (item.repeat === 'adhoc') return ![...state.jobs.values()].some(j => j.taskId === item.id && ['offered', 'accepted', 'redo'].includes(j.status));
     const period = periodKey(item.repeat, now);
-    return ![...state.jobs.values()].some(j => j.taskId === item.id && j.period === period && ['offered', 'accepted', 'redo', 'submitted', 'done'].includes(j.status));
+    return ![...state.jobs.values()].some(j => j.taskId === item.id && j.period === period && ['offered', 'accepted', 'redo', 'submitted', 'done'].includes(j.status) && !(j.status === 'done' && j.voided));
+  }
+  /* Where a repeating task stands this period, from when it was last approved as done.
+       done: approved in this period.  overdue: not approved in the period before (and not since), and it already existed then.
+       todo: wanted this period, not done yet.  `again` is the owner's pending "do this again" (with a comment) until it is approved again.
+       `active` is true while the worker already has it open or waiting to be ranked. Null for tasks that do not repeat. */
+  function cycle(state, item, now = new Date()) {
+    if (!item || item.kind !== 'task' || item.archived || !REPEATING.includes(item.repeat)) return null;
+    const start = periodStart(item.repeat, now), cur = periodKey(item.repeat, now), prev = periodKey(item.repeat, new Date(+start - 1));
+    const mine = [...state.jobs.values()].filter(j => j.taskId === item.id), done = mine.filter(j => j.status === 'done' && !j.voided);
+    const keys = new Set(done.map(j => j.period)), lastDone = done.reduce((m, j) => (j.at > m ? j.at : m), '');
+    const a = state.agains.get(item.id), again = a && a.at > lastDone ? a : null;
+    const status = keys.has(cur) ? 'done' : (!keys.has(prev) && item.created && +new Date(item.created) < +start) ? 'overdue' : 'todo';
+    return { status, lastDone, again, active: mine.some(j => ['offered', 'accepted', 'redo', 'submitted'].includes(j.status)), period: cur };
   }
   /* The reward's hold if it covers time t, else null. It lifts itself at `until`. */
   function held(state, itemId, t) {
@@ -313,6 +342,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
+  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);

@@ -641,6 +641,46 @@ const acts = {
   },
   /* The owner records work that has already been done. There is nothing to assign or approve: it goes through
      the same two steps as a worker's logged task (log, then rank) in one go, so the task closes with its points. */
+  /* The owner wants a repeating task done again in the same period. The earlier approval stops counting; points already given stay. */
+  again: id => {
+    const i = S.items.get(id), [now] = PERIOD[i.repeat] || ['this period'];
+    form(`Do this again: ${i.title}`, [
+      { type: 'note', label: `${WRK()} will need to do this again ${now}, and it follows the usual rules: if it is not done by the end of the period it becomes overdue. Points already given for it stay as they are; change them under Points if you want to.` },
+      { name: 'comment', label: 'Comment for ' + WRK() + ' (optional): why it needs doing again', type: 'textarea' }
+    ], f => emit('item.again', { taskId: id, comment: f.comment.trim() }), 'Do this again');
+  },
+  /* A task was not done in time: pick penalties, then say how long any restrictions last. */
+  missed: id => {
+    const i = S.items.get(id), list = fines();
+    if (!list.length) return alert('Add some penalties first, on the Penalties tab. Then you can pick them here.');
+    const label = f => `${f.title} (${f.restrId ? fineRestrs(f).map(r => r.title).join(', ') || 'restriction' : '\u2212' + pts(f.points)})`;
+    form(`Missed: ${i.title}`, [
+      { type: 'note', label: `Choose one or more penalties for not doing this in time. Points come off ${WRK()}'s balance, and any restrictions start now. You can set how long each restriction lasts next.` },
+      { name: 'picked', label: 'Penalties to apply', type: 'checks', value: [], options: list.map(f => [f.id, label(f)]) },
+      { name: 'note', label: 'Note (optional, ' + WRK() + ' will see it)' }
+    ], (f, el, close) => {
+      const chosen = list.filter(x => f.picked.includes(x.id));
+      if (!chosen.length) { alert('Tick at least one penalty.'); return false; }
+      const note = f.note.trim(), why = x => `Penalty: ${x.title} \u2013 missed task: ${i.title}${note ? ` (${note})` : ''}`;
+      const tpls = [...new Map(chosen.flatMap(x => fineRestrs(x)).map(r => [r.id, r])).values()];
+      const finish = (secsOf, comment) => {
+        for (const x of chosen) if (!x.restrIds.length && x.points > 0) emit('adjust', { amount: -x.points, reason: why(x) });
+        const start = new Date();
+        for (const t of tpls) { const secs = secsOf(t); emit('restr.set', { id: uid(), title: t.title, details: t.details, note: comment, start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: false }); }
+      };
+      close();
+      if (!tpls.length) return finish(() => 0, '');
+      form(`How long? ${i.title}`, [
+        { type: 'note', label: 'These restrictions start now. Each box is pre-filled with its saved length. Change it, or enter 0 to keep it until you lift it.' },
+        ...tpls.map(t => ({ name: 'd_' + t.id, label: `${t.title} lasts (e.g. 2d 6h, 0 = until you lift it)`, value: L.fmtDuration(t.secs || 0) })),
+        { name: 'comment', label: 'Comment for ' + WRK() + ' (optional, shown with the restrictions)', type: 'textarea', value: note }
+      ], g => {
+        const lens = new Map();
+        for (const t of tpls) { const v = g['d_' + t.id].trim(), secs = v === '' ? 0 : L.parseDuration(v); if (secs === null) { alert(DUR_HELP); return false; } lens.set(t.id, secs); }
+        finish(t => lens.get(t.id), g.comment.trim());
+      }, 'Apply');
+    }, 'Next');
+  },
   logDone: id => {
     const i = S.items.get(id), jobId = uid(), points = L.price(S, i, today()).points;
     gradeForm({ title: i.title, points, fixedTitle: true }, f => {
@@ -953,6 +993,26 @@ const acts = {
 };
 
 /* ---------- screens ---------- */
+/* Repeating tasks: done, overdue or still to do for the current day, week (Monday to Sunday) or month. */
+const cyc = i => L.cycle(S, i, new Date());
+const PERIOD = { daily: ['today', 'yesterday'], weekly: ['this week', 'last week'], monthly: ['this month', 'last month'] };
+function cycleNote(i, c) {
+  if (!c) return '';
+  const [now, before] = PERIOD[i.repeat], last = c.lastDone ? ` Last done ${when(c.lastDone)}.` : '';
+  const line = c.status === 'done' ? `<p class="offer"><b>Done ${now}.</b>${last}</p>`
+    : c.status === 'overdue' ? `<p class="late"><b>Overdue.</b> Not done ${before}.${last}</p>`
+    : `<p class="due"><b>Still to do ${now}.</b>${last}</p>`;
+  const again = c.again ? `<p class="pre remark"><b>${db.role === 'owner' ? 'You asked for this again' : esc(OWN()) + ' asked for this again'}${c.again.comment ? ':' : '.'}</b> ${esc(c.again.comment)}</p>` : '';
+  return line + again;
+}
+/* The repeating tasks that are overdue, or still to do, and not already being worked on. */
+const cycleLists = () => { const all = items('task').map(i => [i, cyc(i)]).filter(([, c]) => c && !c.active); return { overdue: all.filter(([, c]) => c.status === 'overdue'), todo: all.filter(([, c]) => c.status === 'todo') }; };
+function cycleCard([i, c]) {
+  const pr = L.price(S, i, today()), owner = db.role === 'owner', free = L.taskFree(S, i, new Date());
+  const actions = owner ? (free ? btn('Assign', 'assign', i.id) + btn('Log as done', 'logDone', i.id, 'quiet') : '') + (c.status === 'overdue' ? btn('Missed', 'missed', i.id, 'quiet') : '') : free ? btn('Accept task', 'take', i.id) : '';
+  return card(i.title, '+' + pts(pr.points), cycleNote(i, c) + p(i.details) + `<small>${howOften[i.repeat]}</small>`, actions, c.status === 'overdue' ? 'overdue' : '');
+}
+const cycleSections = () => { const l = cycleLists(); return section('Overdue tasks', l.overdue.map(cycleCard), 'Nothing overdue.') + section('Still to do', l.todo.map(cycleCard), 'Nothing outstanding.'); };
 function itemCard(i) {
   const pr = L.price(S, i, today()), o = pr.offer || pr.upcoming, owner = db.role === 'owner', task = i.kind === 'task';
   const repeat = howOften[i.repeat];
@@ -961,13 +1021,13 @@ function itemCard(i) {
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).status === 'done' ? btn('Do this again', 'again', i.id, 'quiet') : '') + btn('Offer', 'offer', i.id, 'quiet') + (o ? btn('End offer', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Accept task', 'take', i.id);
   else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : btn('Ask to buy', 'buy', i.id); }
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
-  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '');
+  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + (task ? cycleNote(i, cyc(i)) : '') + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '');
 }
 /* A countdown for a task or reward with a duration. Both phones count down from the same start time. */
 function timerLine(x) {
@@ -1486,6 +1546,12 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 70, title: 'Overdue and still to do', items: [
+    ['new', 'both', 'Daily, weekly and monthly tasks now remember when they were last approved as done. A weekly task is wanted once between Monday and Sunday, a monthly one once in a calendar month. Each task card says Done, Overdue or Still to do, and the To do screen (and the Inbox for the person who sets the tasks) has an Overdue tasks list and a Still to do list. A task is overdue when it was not done in the period before and has not been done since.'],
+    ['new', 'owner', 'A task that has been done this period has a Do this again button. It makes the task count as not done, so ' + WRK() + ' needs to do it again in the same period, and it becomes overdue by the usual rules if it is not. Add a comment to say why. Points already given stay, so change them under Points if you want to.'],
+    ['new', 'worker', 'When ' + OWN() + ' asks for a task to be done again, its card says so, with the comment ' + OWN() + ' wrote, and it goes back into Still to do or Overdue.']] },
+  { v: 69, title: 'Save icon defaults', items: [['change', 'owner', 'Without a server, the save icon on ' + WRK() + "'s phone now copies the changes as text by default, and yours still saves a file. A choice you already made in Edit names and colours is kept, and you can change either one there."], ['change', 'worker', 'Without a server, the save icon at the top now copies your changes as text by default, ready to paste to ' + OWN() + '. ' + OWN() + ' can change this.']] },
+  { v: 68, title: 'Missed tasks', items: [['new', 'owner', 'Each task on your Tasks list has a Missed button, for when it was not done in time. Tick one or more of your penalties and add a note. Points come off straight away, and if a penalty applies restrictions you then set how long each lasts (pre-filled with its saved length; 0 means until you lift it). Send an update so ' + WRK() + ' sees the result.']] },
   { v: 67, title: 'Settings, and a type for each install', items: [
     ['change', 'both', 'The Sync tab is now called Settings and has a cog icon. Everything that was there is still there.'],
     ['new', 'owner', 'Give an install a type, a name such as Smith house, in Settings > Edit names and colours (or when you first set up). It is blank by default. It shows in a coloured pill in the middle of the top bar, goes into the names of the files you save (task-track-owner-smith-house.txt), and is saved with your data. ' + WRK() + "'s phone shows it too, and the saved worker file carries it in its name. Running several owners and workers on one server? A phone connects to its own type, so each keeps its own data. Ask for a code for a type on the server with invite --type."],
@@ -1580,7 +1646,7 @@ document.addEventListener('click', e => {
 }, true);
 const screens = {
   owner: {
-    Inbox: () => ((t => (t.length ? section('Timers', t.map(x => (S.jobs.has(x.id) ? jobCard(x) : buyCard(x))), '') : ''))([...S.jobs.values(), ...S.buys.values()].filter(x => ['running', 'scheduled'].includes(L.timerStatus(x, new Date()))))) + (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To rank', jobs('submitted').map(jobCard), 'Nothing to rank.') + section('Purchases', buys('pending').map(buyCard), 'None.') + section('Waiting on ' + WRK(), [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
+    Inbox: () => ((t => (t.length ? section('Timers', t.map(x => (S.jobs.has(x.id) ? jobCard(x) : buyCard(x))), '') : ''))([...S.jobs.values(), ...S.buys.values()].filter(x => ['running', 'scheduled'].includes(L.timerStatus(x, new Date()))))) + (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To rank', jobs('submitted').map(jobCard), 'Nothing to rank.') + section('Purchases', buys('pending').map(buyCard), 'None.') + cycleSections() + section('Waiting on ' + WRK(), [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),
     Tasks: () => `<div class="stack">${btn('One-off task', 'quickTask')}${btn('New task', 'newTask', '', 'quiet')}</div>` + grouped('Task list', items('task'), itemCard, 'Add your first task.', 'tasks'),
     Rewards: () => `<div class="stack">${btn('New reward', 'newReward')}</div>` + grouped('Reward list', items('reward'), itemCard, 'Add your first reward.', 'rewards') + bonusSection(),
     Rules: rulebook,
@@ -1591,7 +1657,7 @@ const screens = {
   },
   worker: {
     Rules: rulebook,
-    'To do': () => `<div class="stack">${btn('Log something I did', 'log')}</div>` + section('Mandatory', urgent(jobs(...OPEN).filter(j => j.mandatory)).map(jobCard), 'Nothing mandatory.') + section('Requests for you', urgent(jobs('offered').filter(j => !j.mandatory)).map(jobCard), 'No new requests.') + section('In progress', urgent(jobs('accepted', 'redo').filter(j => !j.mandatory)).map(jobCard), 'Nothing on the go.') + section('Awaiting ranking', jobs('submitted').map(jobCard), 'Nothing waiting.') + section('Recently closed', jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), 'Nothing yet.') + section('Turned down', refused(), 'Nothing.'),
+    'To do': () => `<div class="stack">${btn('Log something I did', 'log')}</div>` + section('Mandatory', urgent(jobs(...OPEN).filter(j => j.mandatory)).map(jobCard), 'Nothing mandatory.') + cycleSections() + section('Requests for you', urgent(jobs('offered').filter(j => !j.mandatory)).map(jobCard), 'No new requests.') + section('In progress', urgent(jobs('accepted', 'redo').filter(j => !j.mandatory)).map(jobCard), 'Nothing on the go.') + section('Awaiting ranking', jobs('submitted').map(jobCard), 'Nothing waiting.') + section('Recently closed', jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), 'Nothing yet.') + section('Turned down', refused(), 'Nothing.'),
     Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + grouped('Available tasks', items('task'), itemCard, 'No tasks yet.', 'tasks'),
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (L.locked(S, new Date()) ? banner(`Rewards are unavailable until ${when(L.locked(S, new Date()).until)}.`) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
