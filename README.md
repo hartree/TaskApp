@@ -48,6 +48,15 @@ Change names, owner PIN, worker PIN, either passphrase, or the recovery code, th
 ## App colours (owner: Sync > Names and passwords > Edit names and colours)
 Choose a colour for the owner screens and another for the worker screens: green, orange, blue, purple, teal, pink or slate grey. The owner screens start green and the worker screens orange. Red isn't offered, because the app uses red for mandatory tasks and warnings. Choosing a colour previews it at once, and Cancel puts the saved colour back. Each has a lighter version for dark mode, checked to stay readable. The worker's phone changes the next time they import your update.
 
+## Hiding history lines (owner: Points tab)
+Each line in the history has a **closed eye**. Tap it to hide that line from the list. This only tidies the list: the points stay exactly as they were, and the balance and the running balances don't change. When something is hidden, a **Show hidden** button appears above the list. It brings the hidden lines back for a look, dimmed and marked "hidden", each with an **open eye** that unhides it. Hiding is private to you: the worker's history is unaffected, and the lines are kept in your owner file, so a second owner phone shows the same list after it syncs.
+
+## Restrictions history (owner: Restrictions tab)
+The **History** list at the bottom of the Restrictions tab now shows every restriction that has ended, newest first (it used to show only the last five). Each entry has two icons:
+- **Closed eye:** hides the entry from the list, the same as in the points history. **Show hidden** brings hidden entries back for a look, each with an **open eye** to unhide it.
+- **Trash can:** deletes the entry for good, after you confirm. It can't be brought back. Points it moved stay as they were (for example, points paid to lift a restriction early still show in the Points history, which you can tidy there with the eye). Only ended restrictions can be deleted: active and scheduled ones are ended or cancelled first.
+Hiding and deleting are private to you. The worker only ever sees active restrictions, so nothing changes for them. An internal record of the deleted entry stays inside your encrypted owner file, because the points history is rebuilt from it, but nothing in the app can show it again.
+
 ## Deadlines and mandatory tasks
 Tasks > Assign lets the owner set a date and time and mark the task mandatory. Change either later with Deadline / mandatory on the open task. Mandatory tasks go straight to the worker's to-do list in red, cannot be declined or given up, and are counted on the To do tab. A mandatory task with a deadline can carry a deduction. The worker sees the warning ("Miss this and lose N pts") until the deadline. If it is missed, only the owner sees it, under Penalties to confirm in the Inbox. Confirm (the amount can be changed) or Waive. Points move only on Confirm, and the worker sees it after the next update.
 - Import the worker's latest file before confirming. Work they marked done in time raises no penalty. If you confirm and then find it was on time, add the points back from the Points tab.

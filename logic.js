@@ -33,8 +33,8 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ ownerName: 'Owner', workerName: 'Worker', ownerColour: 'green', workerColour: 'orange', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
-  const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ at, amount, reason, balance: s.balance }); };
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', ownerColour: 'green', workerColour: 'orange', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [] });
+  const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
   const det = v => String(v == null ? '' : v).slice(0, 2000);
@@ -44,6 +44,7 @@
   const restrEnd = r => { const t = [r.end, r.endedAt].filter(Boolean).map(x => +new Date(x)); return t.length ? Math.min(...t) : Infinity; };
   const restrStatus = (r, t = new Date()) => { const at = +new Date(t); return at >= restrEnd(r) ? 'ended' : at < +new Date(r.start) ? 'upcoming' : 'active'; };
   function addRestr(s, d, at) {
+    if (s.purged.has(str(d.id))) return;   // deleted for good
     const old = s.restrs.get(d.id);
     if (old && old.endedAt && +new Date(old.endedAt) <= +new Date(at)) return; // already ended: cannot be edited back to life
     const start = iso(d.start, at), end = iso(d.end);
@@ -163,10 +164,20 @@
   function replay(events) {
     const s = blank();
     for (const e of events) {
+      s._ev = String(e.id); s._n = 0;
       const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
       const set = (x, patch) => Object.assign(x, patch, { at: e.at });
       switch (e.type) {
         case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); break;
+        case 'restr.hide': s.hiddenRestr.add(str(d.id)); break;      // only tidies the owner's history list
+        case 'restr.show': s.hiddenRestr.delete(str(d.id)); break;
+        case 'restr.purge': {                                         // an ended restriction is deleted for good; the points it moved stay
+          const r = s.restrs.get(d.id);
+          if (r && restrStatus(r, e.at) === 'ended') { s.restrs.delete(d.id); s.purged.add(str(d.id)); s.hiddenRestr.delete(str(d.id)); }
+          break;
+        }
+        case 'hist.hide': s.hiddenHist.add(str(d.id)); break;    // only hides the line from the owner's list: points are untouched
+        case 'hist.show': s.hiddenHist.delete(str(d.id)); break;
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
         case 'fine.save': s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: str(d.restrId), deleted: !!d.deleted }); break;

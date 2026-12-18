@@ -29,7 +29,7 @@ function decide(r, ok, extra = {}) {
   emit('decide', { reqId: r.id, ok, what: describe(r), req: ok ? { type: r.type, at: r.at, d: { ...r.d, ...extra.d } } : null, reason: extra.reason || '', lift: r.type === 'restr.lift' ? { restrId: r.d.restrId, liftId: r.d.liftId } : undefined });
 }
 const queued = id => db.queue.find(q => q.id === id);
-const PRIVATE = ['fine.save', 'bonus.save', 'restr.save'];
+const PRIVATE = ['fine.save', 'bonus.save', 'restr.save', 'hist.hide', 'hist.show', 'restr.hide', 'restr.show', 'restr.purge'];
 const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
 const shared = e => !PRIVATE.includes(e.type);
 /* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
@@ -81,6 +81,15 @@ function form(title, fields, onOk, okLabel = 'Save') {
 
 /* ---------- moving updates between phones (always encrypted) ---------- */
 let secret = null, ownerSecret = null, busy = false; // each { key, salt }
+/* While a file picker or share sheet is open the screen must not be redrawn: the file input the picker belongs to
+   would be replaced by a new copy, and the chosen file would go to one that is no longer on the page (the import
+   button then does nothing). A redraw that is asked for meanwhile waits until the picker is finished. */
+let renderPending = false, busyDog = null;
+function setBusy(on) {
+  busy = on; clearTimeout(busyDog);
+  if (on) busyDog = setTimeout(() => setBusy(false), 90000);   // never stay stuck if the picker reports nothing
+  else if (renderPending) { renderPending = false; render(); }
+}
 Crypt.load().then(k => { secret = k || null; }).catch(() => {});
 Crypt.load('owner').then(k => { ownerSecret = k || null; }).catch(() => {});
 async function keep(k, name = 'key') {
@@ -136,10 +145,10 @@ async function workerFile() {
 function markSent(ids) { db.sent = ids; db.lastSent = new Date().toISOString(); save(); render(); }
 async function deliver(file) {
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    busy = true;
+    setBusy(true);
     try { await navigator.share({ files: [file] }); }
     catch (e) { if (e.name !== 'AbortError') alert('Sharing failed. Please try again.'); return false; }
-    finally { busy = false; }
+    finally { setBusy(false); }
   } else {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(file); a.download = file.name; a.click();
@@ -309,15 +318,15 @@ async function readPicked(f, mode) {
 /* Buttons that open the file chooser are real file inputs the person taps directly.
    iPhone Safari is far more reliable with that than with a script calling click(). */
 const fileBtn = (label, mode = '', cls = '') => `<label class="filebtn ${cls}">${esc(label)}<input type="file" data-pick="${esc(mode)}"></label>`;
-document.addEventListener('click', e => { if (e.target.dataset && e.target.dataset.pick !== undefined) busy = true; }, true);
-document.addEventListener('cancel', e => { if (e.target.dataset && e.target.dataset.pick !== undefined) setTimeout(() => { busy = false; }, 500); }, true);
+document.addEventListener('click', e => { if (e.target.dataset && e.target.dataset.pick !== undefined) setBusy(true); }, true);
+document.addEventListener('cancel', e => { if (e.target.dataset && e.target.dataset.pick !== undefined) setTimeout(() => setBusy(false), 500); }, true);
 document.addEventListener('change', e => {
   const i = e.target; if (!i.dataset || i.dataset.pick === undefined) return;
   const f = i.files[0], mode = i.dataset.pick || undefined; i.value = '';
-  setTimeout(() => { busy = false; }, 500);
+  setBusy(false);   // the chooser has closed and the file is in hand, so redraws are safe again
   readPicked(f, mode);
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && busy) setTimeout(() => { busy = false; }, 3000); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && busy) setTimeout(() => setBusy(false), 3000); });
 // Used where the choice comes from a form (the reconcile dialog), so no button can be tapped directly.
 function pickFile(mode) {
   const old = document.getElementById('picker'); if (old) old.remove();
@@ -325,10 +334,9 @@ function pickFile(mode) {
   i.type = 'file'; i.id = 'picker';
   i.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
   document.body.appendChild(i);
-  busy = true;
-  const done = () => { setTimeout(() => { busy = false; }, 500); };
-  i.addEventListener('cancel', () => { done(); i.remove(); });
-  i.addEventListener('change', () => { done(); const f = i.files[0]; i.remove(); readPicked(f, mode); });
+  setBusy(true);
+  i.addEventListener('cancel', () => { setTimeout(() => setBusy(false), 500); i.remove(); });
+  i.addEventListener('change', () => { setBusy(false); const f = i.files[0]; i.remove(); readPicked(f, mode); });
   i.click();
 }
 const pasteBox = mode => form('Paste an update', [{ name: 't', label: 'Paste the text you were sent', type: 'textarea', required: true }], f => { setTimeout(() => receive(f.t, mode), 0); }, 'Import');
@@ -447,6 +455,13 @@ function resend(id) {
 }
 const acts = {
   newBonus: () => bonusForm(), editBonus: id => bonusForm(id),
+  restrHide: id => emit('restr.hide', { id }),
+  restrShow: id => emit('restr.show', { id }),
+  restrToggle: () => { showHiddenRestr = !showHiddenRestr; render(); },
+  restrPurge: id => { const r = S.restrs.get(id); if (r && confirm(`Delete "${r.title}" from the history for good? This cannot be undone. Any points it moved stay as they are.`)) emit('restr.purge', { id }); },
+  histHide: id => emit('hist.hide', { id }),
+  histShow: id => emit('hist.show', { id }),
+  histToggle: () => { showHidden = !showHidden; render(); },
   delBonus: id => { const x = S.bonuses.get(id); if (confirm(`Delete "${x.title}" from the list? Points already given are kept.`)) emit('bonus.save', { ...x, deleted: true }); },
   giveBonus: id => {
     const x = S.bonuses.get(id);
@@ -815,7 +830,26 @@ function buyCard(b) {
   else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${b.minutes} min timer`, 'startTimer', b.id);
   return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for owner)' : ''} · ${nice(b.at)}</small>` + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
 }
-const history = () => S.ledger.slice().reverse().map(l => card(l.reason, (l.amount > 0 ? '+' : '') + l.amount, `<small>${nice(l.at)} · balance ${l.balance}</small>`));
+/* Owner only: a line can be hidden from the list with the closed eye. That only hides the line, the points stay.
+   "Show hidden" brings hidden lines back for a look, each with an open eye that unhides it. */
+let showHidden = false;
+const EYE = { open: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  shut: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-7 0-11-7-11-7a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>' };
+const eyeBtn = (id, hidden, kind = 'hist') => `<button type="button" class="quiet eye" data-act="${kind}${hidden ? 'Show' : 'Hide'}" data-id="${esc(id)}" aria-label="${hidden ? 'Unhide this entry' : 'Hide this entry from the history'}" title="${hidden ? 'Unhide' : 'Hide from the history'}">${hidden ? EYE.open : EYE.shut}</button>`;
+const TRASH = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+const trashBtn = (id, kind) => `<button type="button" class="quiet eye trash" data-act="${kind}Purge" data-id="${esc(id)}" aria-label="Delete this entry permanently" title="Delete for good">${TRASH}</button>`;
+function history() {
+  const owner = db.role === 'owner', hid = owner ? S.hiddenHist : new Set(), all = S.ledger.slice().reverse();
+  const count = all.filter(l => hid.has(l.id)).length;
+  if (!count) showHidden = false;   // nothing left to show: the next hidden line starts out hidden
+  const rows = all.filter(l => showHidden || !hid.has(l.id)).map(l => {
+    const isHid = hid.has(l.id);
+    const pts = `<b class="badge">${(l.amount > 0 ? '+' : '') + l.amount}</b>`;
+    return `<article class="${isHid ? 'hid' : ''}"><div class="row"><h3>${esc(l.reason)}</h3><span class="pts">${pts}${owner ? eyeBtn(l.id, isHid, 'hist') : ''}</span></div><small>${nice(l.at)} · balance ${l.balance}${isHid ? ' · hidden' : ''}</small></article>`;
+  });
+  const toggle = owner && count ? `<div class="stack" style="margin-bottom:10px">${btn(showHidden ? `Hide the ${count} hidden again` : `Show hidden (${count})`, 'histToggle', '', 'quiet')}</div>` : '';
+  return toggle ? [toggle, ...(rows.length ? rows : ['<p class="empty">Everything here is hidden.</p>'])] : rows;
+}
 
 function describe(r) {
   const count = r.d.of > 1 ? ` (${+r.d.n} of ${+r.d.of})` : '';
@@ -1023,6 +1057,20 @@ function bonusForm(id) {
 
 /* ---------- restrictions ---------- */
 const restrList = () => [...S.restrList.values()].filter(x => !x.deleted);
+let showHiddenRestr = false;
+/* Owner only. An ended restriction can be hidden from the history (eye) or deleted for good (trash can). */
+function restrHistoryCard(r, hidden) {
+  const end = r.endedAt && new Date(r.endedAt) < new Date(r.end || 8.64e15) ? r.endedAt : r.end;
+  return `<article class="${hidden ? 'hid' : ''}"><div class="row"><h3>${esc(r.title)}</h3><span class="pts">${eyeBtn(r.id, hidden, 'restr')}${trashBtn(r.id, 'restr')}</span></div>${p(r.details)}<small>${r.lifted ? 'Lifted early' : 'Ended'} · ${when(end)}${hidden ? ' · hidden' : ''}</small></article>`;
+}
+function restrHistory() {
+  const all = restrs('ended').reverse(), hid = S.hiddenRestr, count = all.filter(r => hid.has(r.id)).length;
+  if (!count) showHiddenRestr = false;
+  if (!all.length) return '';
+  const rows = all.filter(r => showHiddenRestr || !hid.has(r.id)).map(r => restrHistoryCard(r, hid.has(r.id)));
+  const toggle = count ? `<div class="stack" style="margin-bottom:10px">${btn(showHiddenRestr ? `Hide the ${count} hidden again` : `Show hidden (${count})`, 'restrToggle', '', 'quiet')}</div>` : '';
+  return section('History', [toggle, ...(rows.length ? rows : ['<p class="empty">Everything here is hidden.</p>'])].filter(Boolean), '');
+}
 const restrs = status => [...S.restrs.values()].filter(r => L.restrStatus(r, new Date()) === status).sort((a, b) => a.start.localeCompare(b.start));
 const left = until => {
   let s = Math.max(0, Math.floor((new Date(until) - Date.now()) / 1000));
@@ -1054,13 +1102,12 @@ function restrCard(r) {
   return card(r.title, badge, body, a, cls);
 }
 function restrictionsScreen() {
-  const ended = restrs('ended').reverse().slice(0, 5);
   const cardOf = x => card(x.title, x.hours ? `${x.hours} h` : 'Until lifted', p(x.details), btn('Start', 'startRestr', x.id) + btn('Edit', 'editRestrTpl', x.id, 'quiet') + btn('Delete', 'delRestrTpl', x.id, 'quiet'));
   return `<div class="stack">${btn('One-off restriction', 'oneOffRestr')}${btn('New saved restriction', 'newRestrTpl', '', 'quiet')}</div>` +
     section('Active now', restrs('active').map(restrCard), 'None active.') +
     section('Scheduled (only you can see these)', restrs('upcoming').map(restrCard), 'None scheduled.') +
     grouped('Saved restrictions', restrList(), cardOf, 'Save the restrictions you use often, such as "No phone this evening". Link one to a penalty on the Penalties tab.', 'restrictions') +
-    (ended.length ? section('Recently ended', ended.map(restrCard), '') : '') +
+    restrHistory() +
     `<p class="empty">A restriction takes no points. ${esc(S.workerName)} sees it once it has started, with the time left, and cannot dismiss it. They can ask you to lift it early, offering points or something else instead. Send an update after starting or ending one.</p>`;
 }
 function workerRestrictions() {
@@ -1220,6 +1267,7 @@ const screens = {
 };
 
 function render() {
+  if (busy) { renderPending = true; return; }   // a picker is open: draw again when it is done
   if (!db) {
     applyTheme();
     $('header').innerHTML = '<h1>Task Track</h1>';
