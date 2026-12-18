@@ -721,7 +721,7 @@ const acts = {
       if (secs === null) { alert(DUR_HELP); return false; }
       decide(r, true);
       if (n > 0) emit('adjust', { amount: -n, reason: `Gave up: ${j.title}${note ? ` (${note})` : ''}` });
-      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details: [details, note].filter(Boolean).join('\n\n'), start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: pick === 'new' }); }
+      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details, note, start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: pick === 'new' }); }
     }, 'Approve and apply');
   },
   reqRedo: id => { const r = queued(id); form('Send back to redo', [{ name: 'feedback', label: 'What needs fixing?', type: 'textarea', required: true }], f => { decide(r, true); emit('job.redo', { jobId: r.d.jobId, feedback: f.feedback }); }, 'Send back'); },
@@ -894,7 +894,7 @@ function itemCard(i) {
   else if (task) actions = btn('Accept task', 'take', i.id);
   else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : btn('Ask to buy', 'buy', i.id); }
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
-  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>` + length, actions);
+  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '');
 }
 /* A countdown for a task or reward with a duration. Both phones count down from the same start time. */
 function timerLine(x) {
@@ -1179,7 +1179,7 @@ let showHiddenRestr = false;
 /* Owner only. An ended restriction can be hidden from the history (eye) or deleted for good (trash can). */
 function restrHistoryCard(r, hidden) {
   const end = r.endedAt && new Date(r.endedAt) < new Date(r.end || 8.64e15) ? r.endedAt : r.end;
-  return `<article class="${hidden ? 'hid' : ''}"><div class="row"><h3>${esc(r.title)}</h3><span class="pts">${eyeBtn(r.id, hidden, 'restr')}${trashBtn(r.id, 'restr')}</span></div>${p(r.details)}<small>${r.lifted ? 'Lifted early' : 'Ended'} · ${when(end)}${hidden ? ' · hidden' : ''}</small></article>`;
+  return `<article class="${hidden ? 'hid' : ''}"><div class="row"><h3>${esc(r.title)}</h3><span class="pts">${eyeBtn(r.id, hidden, 'restr')}${trashBtn(r.id, 'restr')}</span></div>${p(r.details)}${restrNote(r)}<small>${r.lifted ? 'Lifted early' : 'Ended'} · ${when(end)}${hidden ? ' · hidden' : ''}</small></article>`;
 }
 function restrHistory() {
   const all = restrs('ended').reverse(), hid = S.hiddenRestr, count = all.filter(r => hid.has(r.id)).length;
@@ -1213,10 +1213,11 @@ const left = until => {
   return L.fmtDuration(s >= 86400 ? s - s % 60 : s) || '0s';   // seconds only matter in the last day
 };
 const localInput = iso => { if (!iso) return ''; const d = new Date(iso), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+const restrNote = r => r.note ? `<p class="pre remark"><b>${db.role === 'owner' ? `Your comment to ${esc(WRK())}` : `Comment from ${esc(OWN())}`}:</b> ${esc(r.note)}</p>` : '';
 const remaining = r => r.end ? `<p class="due"><b class="count" data-until="${esc(r.end)}">${left(r.end)}</b> left (until ${esc(when(r.end))})</p>` : '<p class="due">No end time: it lasts until ' + OWN() + ' lifts it.</p>';
 function restrCard(r) {
   const owner = db.role === 'owner', st = L.restrStatus(r, new Date());
-  let body = p(r.details), a = '', cls = '', badge = '';
+  let body = p(r.details) + restrNote(r), a = '', cls = '', badge = '';
   if (st === 'active') {
     body += remaining(r) + `<small>Started ${when(r.start)}</small>`;
     if (owner) a = btn('Edit', 'editRestr', r.id, 'quiet') + btn('End now', 'endRestr', r.id);
@@ -1266,12 +1267,13 @@ function restrTplForm(id) {
 /* Start a restriction now or later: from the saved list, from a penalty, or as a one-off. */
 function startRestriction(tpl, ctx = {}) {
   form(ctx.oneOff ? 'One-off restriction' : `Start: ${tpl.title}`, [
-    ...(ctx.oneOff ? [{ name: 'title', label: 'Restriction', required: true }, { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea' }] : []),
+    ...(ctx.oneOff ? [{ name: 'title', label: 'Restriction', required: true }] : []),
+    { name: 'details', label: 'What ' + WRK() + ' must do or not do' + (ctx.oneOff ? '' : ' (you can add to this)'), type: 'textarea', value: ctx.oneOff ? '' : tpl.details },
     { type: 'note', label: ctx.penalty ? `${ctx.rule ? `Rule broken: ${ctx.rule.title}. ` : ''}No points are deducted. ${S.workerName} sees the restriction and the time left.` : `${S.workerName} sees it once it has started, with the time left. Scheduled ones stay hidden from them until then.` },
     { name: 'start', label: 'Starts at (leave blank to start now)', type: 'datetime-local' },
     { name: 'duration', label: 'Lasts for (e.g. 2d 6h; blank = until you lift it)', type: 'text', value: L.fmtDuration(tpl.secs || 0) },
     { name: 'end', label: 'Or ends at (optional, replaces the length)', type: 'datetime-local' },
-    { name: 'note', label: 'Note (optional, ' + WRK() + ' will see it)' }
+    { name: 'note', label: 'Comment for ' + WRK() + ' (optional, shown with the restriction)', type: 'textarea' }
   ], f => {
     const title = ctx.oneOff ? f.title.trim() : tpl.title, secs = L.parseDuration(f.duration);
     if (!title) { alert('Enter a name for the restriction.'); return false; }
@@ -1281,7 +1283,7 @@ function startRestriction(tpl, ctx = {}) {
     let end = '';
     if (f.end) { end = new Date(f.end); if (!(end > start)) { alert('The end time must be after it starts.'); return false; } }
     else if (secs > 0) end = new Date(+start + secs * 1000);
-    emit('restr.set', { id: uid(), title, details: [ctx.oneOff ? f.details.trim() : tpl.details, f.note.trim()].filter(Boolean).join('\n\n'), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: !!ctx.oneOff });
+    emit('restr.set', { id: uid(), title, details: f.details.trim(), note: f.note.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: !!ctx.oneOff });
   }, 'Start');
 }
 function editRestriction(id) {
@@ -1289,6 +1291,7 @@ function editRestriction(id) {
   form(`Edit: ${r.title}`, [
     { name: 'title', label: 'Restriction', value: r.title, required: true },
     { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea', value: r.details },
+    { name: 'note', label: 'Comment for ' + WRK() + ' (optional)', type: 'textarea', value: r.note },
     ...(up ? [{ name: 'start', label: 'Starts at', type: 'datetime-local', value: localInput(r.start), required: true }] : [{ type: 'note', label: `Started ${when(r.start)}.` }]),
     { name: 'end', label: 'Ends at (leave blank for no end time)', type: 'datetime-local', value: localInput(r.end) }
   ], f => {
@@ -1296,7 +1299,7 @@ function editRestriction(id) {
     if (!f.title.trim()) { alert('Enter a name.'); return false; }
     if (up && !(start > new Date(Date.now() - 60000))) { alert('The start time must be in the future.'); return false; }
     if (end && !(end > (up ? start : new Date()))) { alert('The end time must be in the future, after it starts.'); return false; }
-    emit('restr.set', { id, title: f.title.trim(), details: f.details.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: r.oneOff, replaces: r.replaces });
+    emit('restr.set', { id, title: f.title.trim(), details: f.details.trim(), note: f.note.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: r.oneOff, replaces: r.replaces });
   });
 }
 /* The worker asks for a restriction to be lifted early, offering points or an alternative. */
@@ -1375,7 +1378,7 @@ function syncScreen() {
   <h2>Sounds</h2><p>Play a sound on this phone when a timer, restriction or penalty mode starts or finishes. It only plays while the app is open and the phone is not on silent.</p>
   <button type="button" role="switch" aria-checked="${soundPref()}" class="switch" data-act="sound" data-id=""><span>Timer sounds</span><b>${soundPref() ? 'On' : 'Off'}</b></button>
   <div class="stack">${btn('Play start sound', 'soundTest', 'start', 'quiet')}${btn('Play finished sound', 'soundTest', 'done', 'quiet')}</div>
-  <h2>Icon badge</h2><p>Shows a number on the app icon: tasks in progress, plus reward timers that are running (a task with a timer counts once), plus changes on this phone you have not saved or sent yet (the same count as the red number on the Sync tab). Close the app with unsaved changes and the icon keeps reminding you. It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
+  <h2>Icon badge</h2><p>Shows a number on the app icon. While you have changes on this phone that you have not saved or sent yet, it shows how many (the same count as the red number on the Sync tab). Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you. It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
   <button type="button" role="switch" aria-checked="${badgePref()}" class="switch" data-act="badge" data-id=""><span>Icon badge</span><b>${badgePref() ? 'On' : 'Off'}</b></button>
   <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
   ${whatsNew()}
@@ -1386,6 +1389,9 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 60, title: 'Simpler badge and header', items: [['change', 'both', 'The number on the Home Screen icon now shows only your unsaved changes while there are any, instead of adding them to tasks in progress and running timers. Once everything is saved it goes back to counting tasks in progress and timers.'], ['change', 'worker', 'The red banner about active restrictions on the other tabs has gone, because the padlock in the header already shows how many are active. Tap it to open Restrictions.']] },
+  { v: 59, title: 'Comments on restrictions', items: [['new', 'owner', 'When you start a restriction you can now add a comment for ' + WRK() + ' as well as the details of what they must do. For a saved restriction the details are filled in and you can add to them. You can also edit the comment while it runs, and it also works when approving a give-up with a restriction.'], ['new', 'worker', 'A restriction can now come with a comment from ' + OWN() + ', shown under what you must do.']] },
+  { v: 58, title: 'Unavailable rewards are grey', items: [['new', 'both', 'A reward that is unavailable for now is shown as a grey card, so it stands out from the ones that can be bought.']] },
   { v: 57, title: 'Save icon in the header', items: [
     ['new', 'worker', 'A floppy-disk icon at the top of every screen, left of the restrictions icon, shows how many changes are not saved yet. It is greyed out when there is nothing to save. Tap it to send them to ' + OWN() + ': to the server if you are connected, otherwise the way ' + OWN() + ' has chosen for your phone (a file, or the changes copied as text).'],
     ['new', 'owner', 'A floppy-disk icon at the top of every screen, left of the restrictions icon, shows how many changes are not saved yet and is greyed out when there are none. Tap it to save to the server if you are connected, otherwise as a file or as copied text. Under Names and colours you choose which, separately for your phone and ' + WRK() + "'s."]] },
@@ -1516,7 +1522,7 @@ function render() {
   if (!views[tab]) tab = Object.keys(views)[0];
   $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="hr"><div class="chips">${saveChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
   const live = restrs('active').length;
-  $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + (db.role === 'worker' && live && tab !== 'Restrictions' ? banner(`${live} restriction${live === 1 ? '' : 's'} active. See the Restrictions tab.`) : '') + views[tab]();
+  $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + views[tab]();
   filterRules();
   const n = pendingCount();
   const must = jobs(...OPEN).filter(j => j.mandatory).length;
@@ -1570,7 +1576,8 @@ function soundStates() {
 const badgePref = () => { try { return localStorage.getItem('task-track-badge') === '1'; } catch (e) { return false; } };
 const setBadgePref = on => { try { localStorage.setItem('task-track-badge', on ? '1' : '0'); } catch (e) { alert('This phone would not save the setting.'); } };
 // Tasks in progress, plus reward timers running, plus changes on this phone that have not been saved or sent yet (the same figure as the red count on the Sync tab).
-const badgeCount = () => jobs('accepted', 'redo').length + [...S.buys.values()].filter(b => L.timerStatus(b, new Date()) === 'running').length + pendingCount();
+// Unsaved changes take over the badge while there are any; otherwise it counts tasks in progress and running reward timers.
+const badgeCount = () => pendingCount() || jobs('accepted', 'redo').length + [...S.buys.values()].filter(b => L.timerStatus(b, new Date()) === 'running').length;
 let badgeLast = -1;
 function updateBadge() {
   if (!db || !S || !badgePref() || !('setAppBadge' in navigator)) return;

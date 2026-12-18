@@ -196,9 +196,9 @@ function computeAlerts() {
   const now = Date.now(), out = [];
   const add = (at, word, what, badge) => { if (at > now) out.push({ at, body: `${what} has ${word}.`, badge, tag: `tt-${at}-${what[0]}${word[0]}` }); };
   const timers = [...S.jobs.values(), ...S.buys.values()].filter(x => x.minutes && x.timer);
-  const inProgress = jobs('accepted', 'redo').length + pendingCount();   // unsaved changes count too, so a later alert does not wipe the reminder
+  const unsaved = pendingCount(), inProgress = jobs('accepted', 'redo').length;   // unsaved changes take over the badge, so a later alert does not wipe the reminder
   const rewardsRunning = t => [...S.buys.values()].filter(b => b.minutes && b.timer && +new Date(b.timer.start) <= t && t < +L.timerEnd(b)).length;
-  const badgeAt = t => (typeof badgePref === 'function' && badgePref() ? inProgress + rewardsRunning(t) : null);
+  const badgeAt = t => (typeof badgePref === 'function' && badgePref() ? (unsaved || inProgress + rewardsRunning(t)) : null);
   for (const x of timers) { const s = +new Date(x.timer.start), e = +L.timerEnd(x); add(s, 'started', 'A timer', badgeAt(s)); add(e, 'finished', 'A timer', badgeAt(e)); }
   for (const r of S.restrs.values()) {
     if (L.restrStatus(r, new Date()) === 'ended') continue;

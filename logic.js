@@ -67,7 +67,7 @@
     const old = s.restrs.get(d.id);
     if (old && old.endedAt && +new Date(old.endedAt) <= +new Date(at)) return; // already ended: cannot be edited back to life
     const start = iso(d.start, at), end = iso(d.end);
-    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces),
+    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), note: det(d.note), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces),
       endedAt: old ? old.endedAt : '', lifted: old ? old.lifted : false, released: old ? old.released : +new Date(start) <= +new Date(at), at });
   }
 
