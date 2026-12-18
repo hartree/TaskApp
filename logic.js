@@ -80,12 +80,15 @@
      `end` (or never, if blank) or when the owner ends it, whichever is first. */
   const restrEnd = r => { const t = [r.end, r.endedAt].filter(Boolean).map(x => +new Date(x)); return t.length ? Math.min(...t) : Infinity; };
   const restrStatus = (r, t = new Date()) => { const at = +new Date(t); return at >= restrEnd(r) ? 'ended' : at < +new Date(r.start) ? 'upcoming' : 'active'; };
+  /* A restriction can stop points being earned (`noEarn`) and/or rewards being bought (`noBuy`) while it is active. */
+  const restrFlag = (state, flag, t) => [...state.restrs.values()].find(r => r[flag] && restrStatus(r, t) === 'active') || null;
+  const earnBlock = (state, t) => restrFlag(state, 'noEarn', t), buyBlock = (state, t) => restrFlag(state, 'noBuy', t);
   function addRestr(s, d, at) {
     if (s.purged.has(str(d.id))) return;   // deleted for good
     const old = s.restrs.get(d.id);
     if (old && old.endedAt && +new Date(old.endedAt) <= +new Date(at)) return; // already ended: cannot be edited back to life
     const start = iso(d.start, at), end = iso(d.end);
-    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), note: det(d.note), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces),
+    s.restrs.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), note: det(d.note), start, end: end && +new Date(end) > +new Date(start) ? end : '', oneOff: !!d.oneOff, replaces: str(d.replaces), noEarn: !!d.noEarn, noBuy: !!d.noBuy,
       endedAt: old ? old.endedAt : '', lifted: old ? old.lifted : false, released: old ? old.released : +new Date(start) <= +new Date(at), at });
   }
 
@@ -173,9 +176,9 @@
       case 'job.submit': return is(job, 'accepted', 'redo') && !expired(job, e.at);
       case 'job.extend': return expired(job, e.at) && new Date(d.due) > new Date(e.at);
       case 'job.fail': return expired(job, e.at);
-      case 'buy.request': { const r = s.items.get(d.rewardId); return !buy && !locked(s, e.at) && (!d.rewardId || (!!r && !r.archived && rewardFree(s, r) && !held(s, d.rewardId, e.at))); }
+      case 'buy.request': { const r = s.items.get(d.rewardId); return !buy && !locked(s, e.at) && !buyBlock(s, e.at) && (!d.rewardId || (!!r && !r.archived && rewardFree(s, r) && !held(s, d.rewardId, e.at))); }
       case 'buy.cancel': return is(buy, 'pending', 'countered');
-      case 'buy.agree': return is(buy, 'countered') && !locked(s, e.at);
+      case 'buy.agree': return is(buy, 'countered') && !locked(s, e.at) && !buyBlock(s, e.at);
       case 'item.suggest': return true;
       case 'item.start': {
         const x = job || buy;
@@ -232,7 +235,7 @@
         case 'workerpin.set': s.workerPin = d.hash && d.salt ? { salt: str(d.salt), hash: str(d.hash) } : null; break;
         case 'bonus.save': s.bonuses.set(d.id, { id: str(d.id), title: str(d.title), points: Math.max(0, num(d.points)), deleted: !!d.deleted }); break;
         case 'fine.save': { const ids = [...new Set((Array.isArray(d.restrIds) ? d.restrIds : [d.restrId]).map(str).filter(Boolean))]; s.fines.set(d.id, { id: str(d.id), title: str(d.title), group: str(d.group), points: Math.max(0, num(d.points)), restrId: ids[0] || '', restrIds: ids, deleted: !!d.deleted }); break; }
-        case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), secs: secsOf(d, 'secs', 'hours', 3600), deleted: !!d.deleted }); break;
+        case 'restr.save': s.restrList.set(d.id, { id: str(d.id), title: str(d.title), details: det(d.details), group: str(d.group), secs: secsOf(d, 'secs', 'hours', 3600), noEarn: !!d.noEarn, noBuy: !!d.noBuy, deleted: !!d.deleted }); break;
         case 'restr.set': addRestr(s, d, e.at); break;
         case 'restr.go': { const r = s.restrs.get(d.id); if (r) r.released = true; break; }
         case 'restr.end': { const r = s.restrs.get(d.id); if (r && !r.endedAt) r.endedAt = e.at; break; }
@@ -293,9 +296,9 @@
         case 'job.reject': if (is(job, 'submitted')) set(job, { status: 'rejected', feedback: str(d.feedback) }); break;
         case 'job.grade':
           if (is(job, 'submitted')) {
-            const award = Math.max(0, num(d.award));
-            set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback) });
-            post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)`);
+            const stop = earnBlock(s, job.sentAt || job.at || e.at), award = stop ? 0 : Math.max(0, num(d.award));   // work done while a no-points restriction was active earns nothing
+            set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback), noPoints: stop ? stop.title : '' });
+            post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)${stop ? ` \u2013 no points: ${stop.title}` : ''}`);
           } break;
         case 'buy.decline': if (is(buy, 'pending')) set(buy, { status: 'declined', reason: str(d.reason) }); break;
         case 'buy.counter': if (is(buy, 'pending')) set(buy, { status: 'countered', cost: Math.max(0, num(d.cost)), reason: str(d.reason) }); break;
@@ -359,6 +362,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, timerStatus, timerEnd, COLOURS };
+  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);

@@ -440,6 +440,7 @@ function gradeForm(j, done, editTitle) {
     { name: 'base', label: 'Points for full marks', type: 'number', value: j.points, required: true },
     { name: 'accuracy', label: 'Accuracy', type: 'select', value: 100, options: marks },
     { name: 'completeness', label: 'Completeness', type: 'select', value: 100, options: marks },
+    ...(L.earnBlock(S, j.sentAt || j.at || new Date()) ? [{ type: 'note', label: `\u201c${L.earnBlock(S, j.sentAt || j.at || new Date()).title}\u201d stops ${WRK()} earning points, and it was active when this was done, so it will earn 0 points whatever you enter.` }] : []),
     { name: 'award', label: 'Points to award (you can override)', type: 'number', value: j.points, required: true },
     { name: 'feedback', label: 'Feedback (optional)', type: 'textarea' }
   ], f => done({ accuracy: +f.accuracy, completeness: +f.completeness, award: +f.award, feedback: f.feedback }, f.title && f.title.trim()), 'Award points');
@@ -665,7 +666,7 @@ const acts = {
   missed: id => {
     const i = S.items.get(id), list = fines();
     if (!list.length) return alert('Add some penalties first, on the Penalties tab. Then you can pick them here.');
-    const label = f => `${f.title} (${f.restrId ? fineRestrs(f).map(r => r.title).join(', ') || 'restriction' : '\u2212' + pts(f.points)})`;
+    const label = f => `${f.title} (${f.restrId ? fineRestrs(f).map(restrLabel).join(', ') || 'restriction' : '\u2212' + pts(f.points)})`;
     form(`Missed: ${i.title}`, [
       { type: 'note', label: `Choose one or more penalties for not doing this in time. Points come off ${WRK()}'s balance, and any restrictions start now. You can set how long each restriction lasts next.` },
       { name: 'picked', label: 'Penalties to apply', type: 'checks', value: [], options: list.map(f => [f.id, label(f)]) },
@@ -675,10 +676,10 @@ const acts = {
       if (!chosen.length) { alert('Tick at least one penalty.'); return false; }
       const note = f.note.trim(), why = x => `Penalty: ${x.title} \u2013 missed task: ${i.title}${note ? ` (${note})` : ''}`;
       const tpls = [...new Map(chosen.flatMap(x => fineRestrs(x)).map(r => [r.id, r])).values()];
-      const finish = (secsOf, comment) => {
-        for (const x of chosen) if (!x.restrIds.length && x.points > 0) emit('adjust', { amount: -x.points, reason: why(x) });
+      const finish = (secsOf, comment, closeNow) => {
         const start = new Date();
-        for (const t of tpls) { const secs = secsOf(t); emit('restr.set', { id: uid(), title: t.title, details: t.details, note: comment, start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: false }); }
+        placeRestrictions(tpls.map(t => { const secs = secsOf(t); return { title: t.title, details: t.details, note: comment, start, end: secs > 0 ? new Date(+start + secs * 1000) : '', oneOff: false, noEarn: !!t.noEarn, noBuy: !!t.noBuy }; }), closeNow,
+          () => { for (const x of chosen) if (!x.restrIds.length && x.points > 0) emit('adjust', { amount: -x.points, reason: why(x) }); });
       };
       close();
       if (!tpls.length) return finish(() => 0, '');
@@ -686,10 +687,10 @@ const acts = {
         { type: 'note', label: 'These restrictions start now. Each box is pre-filled with its saved length. Change it, or enter 0 to keep it until you lift it.' },
         ...tpls.map(t => ({ name: 'd_' + t.id, label: `${t.title} lasts (e.g. 2d 6h, 0 = until you lift it)`, value: L.fmtDuration(t.secs || 0) })),
         { name: 'comment', label: 'Comment for ' + WRK() + ' (optional, shown with the restrictions)', type: 'textarea', value: note }
-      ], g => {
+      ], (g, el2, close2) => {
         const lens = new Map();
         for (const t of tpls) { const v = g['d_' + t.id].trim(), secs = v === '' ? 0 : L.parseDuration(v); if (secs === null) { alert(DUR_HELP); return false; } lens.set(t.id, secs); }
-        finish(t => lens.get(t.id), g.comment.trim());
+        finish(t => lens.get(t.id), g.comment.trim(), close2);
       }, 'Apply');
     }, 'Next');
   },
@@ -804,13 +805,14 @@ const acts = {
       { type: 'note', label: `${WRK()} says: ${r.d.details}${fine ? `\n\nPre-filled from the penalty linked to this rule (${fine.title}).` : ''}\n\nOwning up can earn a reduction. Choose points, a restriction, or both.`, pre: true },
       { name: 'points', label: 'Points to deduct (0 for none)', type: 'number', value: fine && !fine.restrId ? fine.points : 0 },
       { name: 'discount', label: 'Reduction for owning up (%, 0 for none)', type: 'number', value: 0 },
-      { name: 'restrId', label: 'Restriction to apply', type: 'select', value: fine && fine.restrId ? fine.restrId : '', options: [['', 'None'], ...saved.map(x => [x.id, x.title]), ['new', 'A one-off restriction (fill in below)']] },
-      ...(extra.length ? [{ name: 'more', label: 'Also applies (from the linked penalty)', type: 'checks', value: extra.map(t => t.id), options: extra.map(t => [t.id, t.title]) }] : []),
+      { name: 'restrId', label: 'Restriction to apply', type: 'select', value: fine && fine.restrId ? fine.restrId : '', options: [['', 'None'], ...saved.map(x => [x.id, restrLabel(x)]), ['new', 'A one-off restriction (fill in below)']] },
+      ...(extra.length ? [{ name: 'more', label: 'Also applies (from the linked penalty)', type: 'checks', value: extra.map(t => t.id), options: extra.map(t => [t.id, restrLabel(t)]) }] : []),
       { name: 'title', label: 'One-off restriction name' },
       { name: 'details', label: 'What ' + WRK() + ' must do or not do (one-off)', type: 'textarea' },
       { name: 'duration', label: 'Restriction lasts (e.g. 2d 6h; blank = its saved length, 0 = until you lift it)', type: 'text' },
+      ...flagPair(),
       { name: 'note', label: 'Comment for ' + WRK() + ' (optional)', type: 'textarea' }
-    ], f => {
+    ], (f, el, close) => {
       const n = Number(f.points || 0), pc = Number(f.discount || 0), pick = f.restrId || '', note = f.note.trim();
       if (!Number.isInteger(n) || n < 0) { alert('Enter a whole number of points, 0 or more.'); return false; }
       if (!Number.isInteger(pc) || pc < 0 || pc > 100) { alert('Enter the reduction as a whole percentage from 0 to 100.'); return false; }
@@ -820,10 +822,13 @@ const acts = {
       const secs = f.duration.trim() === '' ? (tpl && tpl.secs) || 0 : L.parseDuration(f.duration);
       if (secs === null) { alert(DUR_HELP); return false; }
       const take = Math.round(n * (100 - pc) / 100);   // the reduction comes off the points only; halves round up
-      decide(r, true);
-      if (take > 0) emit('adjust', { amount: -take, reason: `Broke rule: ${r.d.title}${pc ? ` (told ${OWN()} themselves: ${n} pts less ${pc}% = ${take} pts)` : ''}${note ? ` (${note})` : ''}` });
-      for (const t of (f.more || []).map(id => S.restrList.get(id)).filter(t => t && !t.deleted)) { const s0 = new Date(); emit('restr.set', { id: uid(), title: t.title, details: t.details, note, start: s0.toISOString(), end: t.secs > 0 ? new Date(+s0 + t.secs * 1000).toISOString() : '', oneOff: false }); }
-      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details, note, start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: pick === 'new' }); }
+      const s0 = new Date(), list = [];
+      for (const t of (f.more || []).map(id => S.restrList.get(id)).filter(t => t && !t.deleted)) list.push({ title: t.title, details: t.details, note, start: s0, end: t.secs > 0 ? new Date(+s0 + t.secs * 1000) : '', oneOff: false, noEarn: flagOf(f.noEarn, t.noEarn), noBuy: flagOf(f.noBuy, t.noBuy) });
+      if (pick) list.push({ title, details, note, start: s0, end: secs > 0 ? new Date(+s0 + secs * 1000) : '', oneOff: pick === 'new', noEarn: flagOf(f.noEarn, tpl && tpl.noEarn), noBuy: flagOf(f.noBuy, tpl && tpl.noBuy) });
+      placeRestrictions(list, close, () => {
+        decide(r, true);
+        if (take > 0) emit('adjust', { amount: -take, reason: `Broke rule: ${r.d.title}${pc ? ` (told ${OWN()} themselves: ${n} pts less ${pc}% = ${take} pts)` : ''}${note ? ` (${note})` : ''}` });
+      });
     }, 'Apply');
   },
   reqDrop: id => {
@@ -831,12 +836,13 @@ const acts = {
     form(`Gave up: ${j.title}`, [
       { type: 'note', label: WRK() + ' has given this task up. Approving closes it. Add a penalty below, or neither for none.' },
       { name: 'points', label: 'Points to deduct (0 for none)', type: 'number', value: 0 },
-      { name: 'restrId', label: 'Restriction to apply', type: 'select', value: '', options: [['', 'None'], ...saved.map(x => [x.id, x.title]), ['new', 'A one-off restriction (fill in below)']] },
+      { name: 'restrId', label: 'Restriction to apply', type: 'select', value: '', options: [['', 'None'], ...saved.map(x => [x.id, restrLabel(x)]), ['new', 'A one-off restriction (fill in below)']] },
       { name: 'title', label: 'One-off restriction name' },
       { name: 'details', label: 'What ' + WRK() + ' must do or not do (one-off)', type: 'textarea' },
       { name: 'duration', label: 'Restriction lasts (e.g. 2d 6h; blank = its saved length, 0 = until you lift it)', type: 'text' },
+      ...flagPair(),
       { name: 'note', label: 'Note (optional, ' + WRK() + ' will see it)' }
-    ], f => {
+    ], (f, el, close) => {
       const n = Number(f.points || 0), pick = f.restrId || '', note = f.note.trim();
       if (!Number.isInteger(n) || n < 0) { alert('Enter a whole number of points, 0 or more.'); return false; }
       let tpl = null, title = '', details = '';
@@ -844,9 +850,11 @@ const acts = {
       else if (pick) { tpl = S.restrList.get(pick); if (!tpl || tpl.deleted) { alert('That restriction has been deleted. Choose another.'); return false; } title = tpl.title; details = tpl.details; }
       const secs = f.duration.trim() === '' ? (tpl && tpl.secs) || 0 : L.parseDuration(f.duration);
       if (secs === null) { alert(DUR_HELP); return false; }
-      decide(r, true);
-      if (n > 0) emit('adjust', { amount: -n, reason: `Gave up: ${j.title}${note ? ` (${note})` : ''}` });
-      if (pick) { const start = new Date(); emit('restr.set', { id: uid(), title, details, note, start: start.toISOString(), end: secs > 0 ? new Date(+start + secs * 1000).toISOString() : '', oneOff: pick === 'new' }); }
+      const start = new Date();
+      placeRestrictions(pick ? [{ title, details, note, start, end: secs > 0 ? new Date(+start + secs * 1000) : '', oneOff: pick === 'new', noEarn: flagOf(f.noEarn, tpl && tpl.noEarn), noBuy: flagOf(f.noBuy, tpl && tpl.noBuy) }] : [], close, () => {
+        decide(r, true);
+        if (n > 0) emit('adjust', { amount: -n, reason: `Gave up: ${j.title}${note ? ` (${note})` : ''}` });
+      });
     }, 'Approve and apply');
   },
   reqRedo: id => { const r = queued(id); form('Send back to redo', [{ name: 'feedback', label: 'What needs fixing?', type: 'textarea', required: true }], f => { decide(r, true); emit('job.redo', { jobId: r.d.jobId, feedback: f.feedback }); }, 'Send back'); },
@@ -1095,7 +1103,7 @@ function buyCard(b) {
   const label = { pending: 'Awaiting approval', countered: 'New price suggested', approved: 'Approved', delivered: 'Approved', declined: 'Declined', cancelled: 'Cancelled' }[b.status];
   let a = '';
   if (owner && b.status === 'pending') a = btn('Approve', 'approve', b.id) + btn('Change price', 'counter', b.id, 'quiet') + btn('Decline', 'declineBuy', b.id, 'quiet');
-  else if (!owner && b.status === 'countered' && !b.agreeing) a = (L.locked(S, new Date()) ? '' : btn('Accept price', 'agree', b.id)) + btn('Cancel', 'cancelBuy', b.id, 'quiet');
+  else if (!owner && b.status === 'countered' && !b.agreeing) a = (rewardsOff() ? '' : btn('Accept price', 'agree', b.id)) + btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && b.status === 'pending') a = btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${dur(b)} timer`, 'startTimer', b.id);
   return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(b.at)}</small>` + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
@@ -1163,7 +1171,7 @@ function requestCard(r, n) {
   }
   if (earlier) a = '<span class="empty">Decide the earlier request first</span>';
   else if (!ok && r.type === 'job.submit' && L.expired(job0, r.at)) { body += p('Marked done after the deadline.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
-  else if (!ok && /^buy\.(request|agree)$/.test(r.type) && L.locked(S, r.at)) { body += p('Asked during penalty mode.'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
+  else if (!ok && /^buy\.(request|agree)$/.test(r.type) && (L.locked(S, r.at) || L.buyBlock(S, r.at))) { body += p(L.locked(S, r.at) ? 'Asked during penalty mode.' : `Asked while \u201c${L.buyBlock(S, r.at).title}\u201d stopped buying rewards.`); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok && r.type === 'restr.lift') { body += p('The restriction has already ended, or the offer no longer works (for example, not enough points).'); a = btn('Turn down', 'reqReject', r.id, 'quiet'); }
   else if (!ok) { const h = r.type === 'buy.request' && L.held(S, d.rewardId, r.at); body += p(h ? `Asked while this reward was unavailable (until ${when(h.until)}).` : 'This no longer matches your list.'); a = btn('Dismiss', 'reqReject', r.id, 'quiet'); }
   else if (r.type === 'rule.break') { const rule = S.rules.get(d.ruleId), f = ruleFine(rule); body += `<p class="pre"><b>How:</b> ${esc(d.details)}</p>` + (f ? p(`Linked penalty: ${f.title} (${f.restrId ? fineKind(f) : '\u2212' + pts(f.points)})`) : ''); a = btn('Choose what applies', 'reqBreak', r.id) + btn('No penalty', 'reqApprove', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet'); }
@@ -1327,8 +1335,16 @@ function penaltyModeForm() {
   }, 'Set');
 }
 /* Worker: false, with a message, if penalty mode started while their screen was open. */
+/* Why the worker cannot buy rewards right now: penalty mode, or a running restriction that stops buying. Null if they can. */
+function rewardsOff() {
+  const now = new Date(), m = L.locked(S, now);
+  if (m) return { text: `Rewards are unavailable until ${when(m.until)}.` };
+  const r = L.buyBlock(S, now); if (!r) return null;
+  const end = L.restrEnd(r);
+  return { text: `Rewards are unavailable while \u201c${r.title}\u201d is active${isFinite(end) ? ` (until ${when(new Date(end))})` : `, until ${OWN()} lifts it`}.` };
+}
 function rewardsOpen() {
-  if (!L.locked(S, new Date())) return true;
+  if (!rewardsOff()) return true;
   alert('Rewards are unavailable for now.'); render(); return false;
 }
 
@@ -1353,6 +1369,15 @@ function bonusForm(id) {
 
 /* ---------- restrictions ---------- */
 const restrList = () => [...S.restrList.values()].filter(x => !x.deleted);
+/* A saved restriction's name with its usual length after it, so several lengths of the same one can be told apart: "No phone (2h)". */
+const restrLabel = t => `${t.title}${t.secs > 0 ? ` (${L.fmtDuration(t.secs)})` : ''}`;
+/* The two switches on a restriction. In a dialog each is Yes / No for this time only, starting from the saved setting. */
+const flagField = (name, label, saved) => ({ name, label, type: 'select', value: 'saved', options: [['saved', `As saved (${saved ? 'yes' : 'no'})`], ['yes', 'Yes, this time'], ['no', 'No, this time']] });
+const flagOf = (v, saved) => (v === 'yes' ? true : v === 'no' ? false : !!saved);
+const flagFields = (tpl = {}) => [flagField('noEarn', 'Stop ' + WRK() + ' earning points while it is active', tpl.noEarn), flagField('noBuy', 'Stop ' + WRK() + ' buying rewards while it is active', tpl.noBuy)];
+const yesNo = [['no', 'No'], ['yes', 'Yes']];
+/* For dialogs where the restriction is chosen in the same form, so the saved setting is not known yet. */
+const flagPair = () => [['noEarn', 'Stop ' + WRK() + ' earning points while it is active'], ['noBuy', 'Stop ' + WRK() + ' buying rewards while it is active']].map(([name, label]) => ({ name, label, type: 'select', value: 'saved', options: [['saved', 'As saved (a one-off has none)'], ['yes', 'Yes, this time'], ['no', 'No, this time']] }));
 let showHiddenRestr = false;
 /* Owner only. An ended restriction can be hidden from the history (eye) or deleted for good (trash can). */
 function restrHistoryCard(r, hidden) {
@@ -1393,9 +1418,11 @@ const left = until => {
 const localInput = iso => { if (!iso) return ''; const d = new Date(iso), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
 const restrNote = r => r.note ? `<p class="pre remark"><b>${db.role === 'owner' ? `Your comment to ${esc(WRK())}` : `Comment from ${esc(OWN())}`}:</b> ${esc(r.note)}</p>` : '';
 const remaining = r => r.end ? `<p class="due"><b class="count" data-until="${esc(r.end)}">${left(r.end)}</b> left (until ${esc(when(r.end))})</p>` : '<p class="due">No end time: it lasts until ' + OWN() + ' lifts it.</p>';
+/* Red pills for what a restriction also stops: earning points, buying rewards. */
+const restrPills = r => (r.noEarn || r.noBuy) ? `<p class="pills">${r.noEarn ? '<span class="pill-red">No points earned</span>' : ''}${r.noBuy ? '<span class="pill-red">No rewards</span>' : ''}</p>` : '';
 function restrCard(r) {
   const owner = db.role === 'owner', st = L.restrStatus(r, new Date());
-  let body = p(r.details) + restrNote(r), a = '', cls = '', badge = '';
+  let body = restrPills(r) + p(r.details) + restrNote(r), a = '', cls = '', badge = '';
   if (st === 'active') {
     body += remaining(r) + `<small>Started ${when(r.start)}</small>`;
     if (owner) a = btn('Edit', 'editRestr', r.id, 'quiet') + btn('End now', 'endRestr', r.id);
@@ -1434,25 +1461,62 @@ function restrTplForm(id) {
     { name: 'title', label: 'Restriction', value: x.title, required: true },
     { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea', value: x.details },
     { name: 'duration', label: 'Usually lasts (e.g. 2d 6h; blank = until you lift it)', type: 'text', value: L.fmtDuration(x.secs || 0) },
+    { name: 'noEarn', label: 'While it is active, ' + WRK() + ' earns no points from tasks', type: 'select', value: x.noEarn ? 'yes' : 'no', options: yesNo },
+    { name: 'noBuy', label: 'While it is active, ' + WRK() + ' cannot buy rewards', type: 'select', value: x.noBuy ? 'yes' : 'no', options: yesNo },
     ...groupFields(restrList(), x.group)
   ], f => {
     const secs = L.parseDuration(f.duration);
     if (!f.title.trim()) { alert('Enter a name.'); return false; }
     if (secs === null) { alert(DUR_HELP + ' Or leave it blank for until you lift it.'); return false; }
-    emit('restr.save', { id: id || uid(), title: f.title.trim(), details: f.details.trim(), secs, hours: Math.ceil(secs / 3600), group: pickGroup(f, restrList()) });
+    emit('restr.save', { id: id || uid(), title: f.title.trim(), details: f.details.trim(), secs, hours: Math.ceil(secs / 3600), noEarn: f.noEarn === 'yes', noBuy: f.noBuy === 'yes', group: pickGroup(f, restrList()) });
   });
 }
 /* Start a restriction now or later: from the saved list, from a penalty, or as a one-off. */
 /* Start several saved restrictions together (a penalty with more than one). Each keeps its own details and saved length. */
+/* Start restrictions that begin now. If one with the same name is already active, the owner chooses: replace it (end it now and
+   start the new one) or extend it by the length being added. Nothing is applied until they choose; Cancel applies nothing.
+   `list` items: { title, details, note, start: Date, end: Date | '', oneOff }. `before` runs just ahead of the events (points, decisions). */
+function placeRestrictions(list, close, before) {
+  const now = new Date(), same = r => r.title.trim().toLowerCase();
+  const clash = list.map(x => +x.start > +now + 60000 ? null : [...S.restrs.values()].find(r => same(r) === x.title.trim().toLowerCase() && L.restrStatus(r, now) === 'active') || null);
+  const iso = d => (d ? new Date(d).toISOString() : '');
+  const run = how => {
+    if (before) before();
+    list.forEach((x, k) => {
+      const old = clash[k], pick = old ? how[k] : 'new';
+      if (pick === 'keep') return;
+      if (pick === 'extend') {   // the same restriction, with its end moved on by the length being added
+        const end = !old.end || !x.end ? '' : new Date(+new Date(old.end) + (+x.end - +x.start));
+        return emit('restr.set', { id: old.id, title: old.title, details: old.details, note: x.note || old.note, start: old.start, end: iso(end), oneOff: old.oneOff, replaces: old.replaces, noEarn: !!(old.noEarn || x.noEarn), noBuy: !!(old.noBuy || x.noBuy) });
+      }
+      if (pick === 'replace') emit('restr.end', { id: old.id });
+      emit('restr.set', { id: uid(), title: x.title, details: x.details, note: x.note, start: iso(x.start), end: iso(x.end), oneOff: !!x.oneOff, noEarn: !!x.noEarn, noBuy: !!x.noBuy });
+    });
+  };
+  if (!clash.some(Boolean)) return run([]);
+  if (close) close();
+  const fields = [{ type: 'note', label: `${clash.filter(Boolean).length === 1 ? 'This restriction is' : 'These restrictions are'} already active. Choose what to do with each. Nothing is applied until you tap Apply.` }];
+  clash.forEach((old, k) => {
+    if (!old) return;
+    const x = list[k], add = x.end ? L.fmtDuration(Math.round((+x.end - +x.start) / 1000)) : '';
+    const ext = !old.end ? ['keep', `Leave it as it is (it already lasts until you lift it)`]
+      : !x.end ? ['extend', `Extend it: make it last until you lift it`]
+      : ['extend', `Extend it: add ${add} (now ends ${when(old.end)}, then ${when(new Date(+new Date(old.end) + (+x.end - +x.start)))})`];
+    fields.push({ name: 'how' + k, label: `${old.title}: already active, ends ${old.end ? when(old.end) : 'when you lift it'}`, type: 'select', value: ext[0], options: [ext, ['replace', `Replace it: end it now and start the new one${x.end ? ` (${add} from now)` : ' (until you lift it)'}`]] });
+  });
+  form('Already active', fields, f => { run(list.map((_, k) => f['how' + k])); }, 'Apply');
+}
 function startRestrictions(tpls, ctx) {
   form(`Apply: ${ctx.penalty.title}`, [
     { type: 'note', label: `${ctx.rule ? `Rule broken: ${ctx.rule.title}. ` : ''}No points are deducted. ${S.workerName} sees all ${tpls.length} restrictions and the time left on each: ${tpls.map(t => t.title).join(', ')}.` },
     { name: 'start', label: 'Starts at (leave blank to start now)', type: 'datetime-local' },
+    { name: 'noEarn', label: 'Stop ' + WRK() + ' earning points while they are active', type: 'select', value: 'saved', options: [['saved', 'As saved for each'], ['yes', 'Yes, all of them, this time'], ['no', 'No, none of them, this time']] },
+    { name: 'noBuy', label: 'Stop ' + WRK() + ' buying rewards while they are active', type: 'select', value: 'saved', options: [['saved', 'As saved for each'], ['yes', 'Yes, all of them, this time'], ['no', 'No, none of them, this time']] },
     { name: 'note', label: 'Comment for ' + WRK() + ' (optional, shown with each restriction)', type: 'textarea' }
-  ], f => {
+  ], (f, el, close) => {
     if (f.start && new Date(f.start) < new Date(Date.now() - 60000)) { alert('That start time has passed. Leave it blank to start now.'); return false; }
     const start = f.start ? new Date(f.start) : new Date(), note = f.note.trim();
-    for (const t of tpls) emit('restr.set', { id: uid(), title: t.title, details: t.details, note, start: start.toISOString(), end: t.secs > 0 ? new Date(+start + t.secs * 1000).toISOString() : '', oneOff: false });
+    placeRestrictions(tpls.map(t => ({ title: t.title, details: t.details, note, start, end: t.secs > 0 ? new Date(+start + t.secs * 1000) : '', oneOff: false, noEarn: flagOf(f.noEarn, t.noEarn), noBuy: flagOf(f.noBuy, t.noBuy) })), close);
   }, `Start ${tpls.length} restrictions`);
 }
 function startRestriction(tpl, ctx = {}) {
@@ -1463,8 +1527,9 @@ function startRestriction(tpl, ctx = {}) {
     { name: 'start', label: 'Starts at (leave blank to start now)', type: 'datetime-local' },
     { name: 'duration', label: 'Lasts for (e.g. 2d 6h; blank = until you lift it)', type: 'text', value: L.fmtDuration(tpl.secs || 0) },
     { name: 'end', label: 'Or ends at (optional, replaces the length)', type: 'datetime-local' },
+    ...flagFields(tpl),
     { name: 'note', label: 'Comment for ' + WRK() + ' (optional, shown with the restriction)', type: 'textarea' }
-  ], f => {
+  ], (f, el, close) => {
     const title = ctx.oneOff ? f.title.trim() : tpl.title, secs = L.parseDuration(f.duration);
     if (!title) { alert('Enter a name for the restriction.'); return false; }
     if (secs === null) { alert(DUR_HELP + ' Or leave it blank for until you lift it.'); return false; }
@@ -1473,7 +1538,7 @@ function startRestriction(tpl, ctx = {}) {
     let end = '';
     if (f.end) { end = new Date(f.end); if (!(end > start)) { alert('The end time must be after it starts.'); return false; } }
     else if (secs > 0) end = new Date(+start + secs * 1000);
-    emit('restr.set', { id: uid(), title, details: f.details.trim(), note: f.note.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: !!ctx.oneOff });
+    placeRestrictions([{ title, details: f.details.trim(), note: f.note.trim(), start, end, oneOff: !!ctx.oneOff, noEarn: flagOf(f.noEarn, tpl.noEarn), noBuy: flagOf(f.noBuy, tpl.noBuy) }], close);
   }, 'Start');
 }
 function editRestriction(id) {
@@ -1483,13 +1548,15 @@ function editRestriction(id) {
     { name: 'details', label: 'What ' + WRK() + ' must do or not do', type: 'textarea', value: r.details },
     { name: 'note', label: 'Comment for ' + WRK() + ' (optional)', type: 'textarea', value: r.note },
     ...(up ? [{ name: 'start', label: 'Starts at', type: 'datetime-local', value: localInput(r.start), required: true }] : [{ type: 'note', label: `Started ${when(r.start)}.` }]),
-    { name: 'end', label: 'Ends at (leave blank for no end time)', type: 'datetime-local', value: localInput(r.end) }
+    { name: 'end', label: 'Ends at (leave blank for no end time)', type: 'datetime-local', value: localInput(r.end) },
+    { name: 'noEarn', label: 'While it is active, ' + WRK() + ' earns no points from tasks', type: 'select', value: r.noEarn ? 'yes' : 'no', options: yesNo },
+    { name: 'noBuy', label: 'While it is active, ' + WRK() + ' cannot buy rewards', type: 'select', value: r.noBuy ? 'yes' : 'no', options: yesNo }
   ], f => {
     const start = up ? new Date(f.start) : new Date(r.start), end = f.end ? new Date(f.end) : '';
     if (!f.title.trim()) { alert('Enter a name.'); return false; }
     if (up && !(start > new Date(Date.now() - 60000))) { alert('The start time must be in the future.'); return false; }
     if (end && !(end > (up ? start : new Date()))) { alert('The end time must be in the future, after it starts.'); return false; }
-    emit('restr.set', { id, title: f.title.trim(), details: f.details.trim(), note: f.note.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: r.oneOff, replaces: r.replaces });
+    emit('restr.set', { id, title: f.title.trim(), details: f.details.trim(), note: f.note.trim(), start: start.toISOString(), end: end ? end.toISOString() : '', oneOff: r.oneOff, replaces: r.replaces, noEarn: f.noEarn === 'yes', noBuy: f.noBuy === 'yes' });
   });
 }
 /* The worker asks for a restriction to be lifted early, offering points or an alternative. */
@@ -1532,7 +1599,7 @@ const fines = () => [...S.fines.values()].filter(f => !f.deleted);
 const fineRestrs = f => ((f && f.restrIds) || []).map(id => S.restrList.get(id)).filter(r => r && !r.deleted);
 const fineKind = f => f.restrIds && f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'restriction';
 function penaltiesScreen() {
-  const cardOf = f => card(f.title, f.restrId ? (f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'Restriction') : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${f.restrIds.map(id => esc((S.restrList.get(id) || {}).title || 'a deleted restriction')).join(', ')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
+  const cardOf = f => card(f.title, f.restrId ? (f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'Restriction') : `\u2212${pts(f.points)}`, f.restrId ? `<small>Applies: ${f.restrIds.map(id => esc(S.restrList.get(id) ? restrLabel(S.restrList.get(id)) : 'a deleted restriction')).join(', ')}</small>` : '', btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
   const on = L.locked(S, new Date());
   const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards.`) : ''}
     <button type="button" role="switch" aria-checked="${!!on}" class="switch" data-act="penaltyMode" data-id=""><span>Penalty mode</span><b>${on ? 'On' : 'Off'}</b></button>
@@ -1547,7 +1614,7 @@ function fineForm(id) {
     { name: 'title', label: 'Penalty', value: x.title, required: true },
     { name: 'kind', label: 'What happens', type: 'select', value: x.restrId ? 'restriction' : 'points', options: [['points', 'Deduct points'], ['restriction', 'Apply a restriction (no points taken)']] },
     { name: 'points', label: 'Points to deduct (if deducting points)', type: 'number', value: x.points },
-    { name: 'restrIds', label: 'Restrictions to apply (tick one or more, if applying)', type: 'checks', value: x.restrIds || [], options: restrList().map(r => [r.id, r.title]) },
+    { name: 'restrIds', label: 'Restrictions to apply (tick one or more, if applying)', type: 'checks', value: x.restrIds || [], options: restrList().map(r => [r.id, restrLabel(r)]) },
     ...groupFields(fines(), x.group)
   ], f => {
     const n = Number(f.points || 0), rs = f.kind === 'restriction';
@@ -1582,6 +1649,12 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 74, title: 'Restrictions that stop points or rewards', items: [
+    ['new', 'owner', 'A restriction can now have two switches: no points earned from tasks while it is active, and no buying rewards while it is active. Set them on a saved restriction, or choose Yes or No for just one time when you start it (a one-off starts with both off). Work done while a no-points restriction is active earns 0 points when you rank it, whatever you enter, and the rank form says so. A restriction that stops buying works like penalty mode for rewards, until it ends or you lift it. You can change either switch on a running restriction with Edit.'],
+    ['change', 'owner', 'Penalty cards now list the restrictions they apply, each with its usual length in brackets, for example No phone (2h). The same lengths show wherever you pick saved restrictions, so different lengths of one restriction can be told apart.'],
+    ['new', 'worker', 'A restriction that also stops you earning points or buying rewards shows red pills on its card: No points earned and No rewards. While it is active, tasks you do earn 0 points, and Rewards shows a red message saying when you can buy again.']] },
+  { v: 73, title: 'Restriction already active', items: [
+    ['new', 'owner', 'When you start a restriction that is already active (the same name), you now choose: Extend it by the length being added, or Replace it, which ends the current one and starts the new one. If the current one already lasts until you lift it, you can leave it as it is. This applies wherever you start restrictions: a saved or one-off restriction, a penalty, Missed, a broken rule and a given-up task. Nothing is applied, and no points move, until you choose, and Cancel changes nothing. One that starts later is not asked about.']] },
   { v: 72, title: 'Custom: several times in a period', items: [
     ['new', 'owner', 'How often on a task now has Custom. Choose it, then say how many times the task is needed (1 to 99) and whether that is in each day, week (Monday to Sunday) or month, for example 3 times a week. It is done for the period once that many have been approved.'],
     ['new', 'both', 'A task that is needed several times in a period shows how many are done, for example 1 of 3 done, and its label says 3 times a week. It is overdue if the last period did not get all of them and this one is not complete yet. It can be taken on one at a time until all are approved, and ' + WRK() + ' can log it several times in one go, up to the number still needed.'],
@@ -1702,7 +1775,7 @@ const screens = {
     Rules: rulebook,
     'To do': () => `<div class="stack">${btn('Log something I did', 'log')}</div>` + section('Mandatory', urgent(jobs(...OPEN).filter(j => j.mandatory)).map(jobCard), 'Nothing mandatory.') + cycleSections() + section('Requests for you', urgent(jobs('offered').filter(j => !j.mandatory)).map(jobCard), 'No new requests.') + section('In progress', urgent(jobs('accepted', 'redo').filter(j => !j.mandatory)).map(jobCard), 'Nothing on the go.') + section('Awaiting ranking', jobs('submitted').map(jobCard), 'Nothing waiting.') + section('Recently closed', jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), 'Nothing yet.') + section('Turned down', refused(), 'Nothing.'),
     Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + taskFilterBar() + grouped('Available tasks', taskList(), itemCard, taskEmpty('No tasks yet.'), 'tasks'),
-    Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (L.locked(S, new Date()) ? banner(`Rewards are unavailable until ${when(L.locked(S, new Date()).until)}.`) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
+    Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (rewardsOff() ? banner(rewardsOff().text) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
     Points: () => section('History', history(), 'No points yet.'),
     Settings: syncScreen
