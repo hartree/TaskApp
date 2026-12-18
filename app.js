@@ -15,10 +15,17 @@ const nice = s => new Date(s.length === 10 ? s + 'T12:00' : s).toLocaleDateStrin
 const pts = n => `${n} pt${Math.abs(n) === 1 ? '' : 's'}`;
 
 let db = null, S = null, tab = null, unlocked = false, autoSync = false;
-/* The names the owner set on the Sync screen. They show whenever the record can be read (unlocked, or no PIN);
+/* The names the owner set on the Settings screen. They show whenever the record can be read (unlocked, or no PIN);
    before that, on the lock screen and at first set-up, the plain role words stand in. */
 const OWN = () => (S && S.ownerName) || 'Owner';
 const WRK = () => (S && S.workerName) || 'Worker';
+/* The "type" the owner gave this install (blank by default). It shows in the header, goes in the saved file names so several
+   installs never overwrite each other, and keeps their data apart on a server. */
+const TYPE = () => (S && S.profile) || '';
+const typeSlug = () => TYPE().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+const ownerFileName = () => `task-track-owner${typeSlug() ? '-' + typeSlug() : ''}.txt`;
+const workerFileName = () => `task-track-worker-${db.device}${typeSlug() ? '-' + typeSlug() : ''}.txt`;
+const setupFields = extra => ({ ownerName: S.ownerName, workerName: S.workerName, ownerColour: S.ownerColour, workerColour: S.workerColour, ownerSave: S.ownerSave, workerSave: S.workerSave, profile: S.profile, ...extra });
 try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) { db = null; }
 
 function save() {
@@ -65,7 +72,7 @@ function sharedEvents(events, now = new Date()) {
 }
 const unsent = () => { if (db.role === 'owner' && mark() === db.savedMark) return 0; const k = new Set(db.sent); const n = (db.role === 'owner' ? db.events : db.requests).filter(e => !k.has(e.id)).length; return db.role === 'owner' ? Math.max(1, n) : n; };
 /* Changes this phone has not got to the other side yet. With the server connected that means the server (a backup file saved by hand
-   does not count as sent there); otherwise it is the file or copied text. The header's save icon, the Sync tab's red number and the icon badge all use it. */
+   does not count as sent there); otherwise it is the file or copied text. The header's save icon, the Settings tab's red number and the icon badge all use it. */
 const serverOn = () => typeof srvState !== 'undefined' && !!srvState;
 const pendingCount = () => (db.role === 'owner' && serverOn() ? (dirtyOwner() ? Math.max(1, unsent()) : 0) : unsent());
 const items = kind => [...S.items.values()].filter(i => i.kind === kind && !i.archived);
@@ -181,13 +188,13 @@ async function ownerFile() {
   const priv = { kind: 'owner', pairId: db.pairId, events: db.events, queue: db.queue, pin: db.pin, recovery: db.recovery, saveId, history };
   const text = JSON.stringify({ app: 'points-pact', v: 3, shared: await Crypt.seal(secret, shared_), private: await Crypt.seal(ownerSecret, priv) });
   const snapshot = mark(), ids = db.events.map(e => e.id);
-  return { text, name: 'task-track-owner.txt', done: () => { db.saveId = saveId; db.history = history; db.savedMark = snapshot; markSent(ids); } };
+  return { text, name: ownerFileName(), done: () => { db.saveId = saveId; db.history = history; db.savedMark = snapshot; markSent(ids); } };
 }
 async function workerFile() {
   if (!db.device) { db.device = uid().slice(-4); save(); }
   const ids = db.requests.map(r => r.id);
   const text = await Crypt.seal(secret, { kind: 'update', role: 'worker', pairId: db.pairId, requests: db.requests });
-  return { text, name: `task-track-worker-${db.device}.txt`, done: () => markSent(ids) };
+  return { text, name: workerFileName(), done: () => markSent(ids) };
 }
 function markSent(ids) { db.sent = ids; db.lastSent = new Date().toISOString(); save(); render(); }
 async function deliver(file) {
@@ -248,7 +255,7 @@ function receive(text, mode) {
   }
   // a backup saved by an earlier version can still set up an owner device
   if (mode === 'owner') return unlockBox(text.trim(), null, 'Enter the owner backup passphrase', (m, k) => apply(m, k, 'restore'));
-  if (!db || db.role !== 'owner') return alert("Choose the owner's file, task-track-owner.txt.");
+  if (!db || db.role !== 'owner') return alert("Choose the owner's file, " + ownerFileName() + '.');
   return unlockBox(text.trim(), secret, 'Enter the shared passphrase', (m, k) => apply(m, k, mode));
 }
 /* Owner: take the whole state from the owner file (another device saved it). */
@@ -256,7 +263,7 @@ function loadOwner(m, k, sharedText) {
   const list = (a, ok) => Array.isArray(a) && a.every(ok);
   if (!m || m.kind !== 'owner' || typeof m.pairId !== 'string' || !list(m.events, L.validEvent) || !list(m.queue, L.validRequest) || !list(m.history, h => typeof h === 'string') || !m.pin) return alert('That is not a Task Track owner file.');
   if (db) {
-    if (m.pairId !== db.pairId) return alert('This file belongs to a different owner and worker pair, so it was not loaded.');
+    if (m.pairId !== db.pairId) return alert('This file belongs to a different owner and worker pair' + typeNote(m.events) + ', so it was not loaded.');
     const dirty = mark() !== db.savedMark;
     if (m.saveId === db.saveId && !dirty) return alert('Already up to date.');
     const newer = !!db.saveId && (m.saveId === db.saveId || m.history.includes(db.saveId));
@@ -280,7 +287,7 @@ function apply(m, k, mode) {
   }
   if (m.kind !== 'update') return bad();
   if (mode === 'reconcile-keep' || mode === 'reconcile-drop') return reconcile(m, k, mode === 'reconcile-keep');
-  if (db && m.pairId !== db.pairId) return alert('This file belongs to a different owner and worker pair, so it was not imported.');
+  if (db && m.pairId !== db.pairId) return alert('This file belongs to a different owner and worker pair' + typeNote(m.events) + ', so it was not imported.');
 
   if (db && db.role === 'owner') {
     // Only requests are ever read from the worker. Anything else is ignored.
@@ -335,9 +342,9 @@ const waiting = () => [...new Map([...(db.others || []), ...db.requests].map(r =
 /* Worker: replace everything with the owner's copy, even if it is older
    (for example after the owner restored a backup) or newly set up. */
 function reconcile(m, k, keepWaiting) {
-  if (db.role !== 'worker' || m.role !== 'owner' || !Array.isArray(m.events) || !m.events.every(L.validEvent)) return alert('Choose ' + OWN() + "'s file, task-track-owner.txt.");
+  if (db.role !== 'worker' || m.role !== 'owner' || !Array.isArray(m.events) || !m.events.every(L.validEvent)) return alert('Choose ' + OWN() + "'s file, " + ownerFileName() + '.');
   const newPair = m.pairId !== db.pairId;
-  if (newPair && !confirm('This file is from a different owner setup. Replace everything on this phone with it? Waiting requests will be removed.')) return;
+  if (newPair && !confirm('This file is from a different owner setup' + typeNote(m.events) + '. Replace everything on this phone with it? Waiting requests will be removed.')) return;
   const record = L.build(m.events), waiting_ = [];
   if (keepWaiting && !newPair) {
     // keep only requests that still make sense against the owner's record, in order
@@ -801,7 +808,7 @@ const acts = {
   },
   lock: () => { unlocked = false; render(); },
   reconcile: () => form('Reconcile with ' + OWN(), [
-    { type: 'note', label: "This replaces your points, history, tasks and rewards with " + OWN() + "'s copy. Choose their latest file, task-track-owner.txt." },
+    { type: 'note', label: "This replaces your points, history, tasks and rewards with " + OWN() + "'s copy. Choose their latest file, " + ownerFileName() + '.' },
     { name: 'w', label: 'Requests not yet decided', type: 'select', options: [['keep', 'Keep those that still apply'], ['drop', 'Remove them all']] }
   ], f => { pickFile('reconcile-' + f.w); }, 'Choose file'),
   changePin: () => form('Change owner PIN', [{ name: 'old', label: 'Current PIN', type: 'password', digits: true, required: true }, ...newPinFields], (f, el, close) => {
@@ -837,6 +844,9 @@ const acts = {
     const el = form('Names and colours', [
       { name: 'ownerName', label: 'Owner name (shown to ' + WRK() + ')', value: S.ownerName, required: true },
       { name: 'workerName', label: 'Worker name', value: S.workerName, required: true },
+      ...(typeof srvState !== 'undefined' && srvState
+        ? [{ type: 'note', label: `Type: ${S.profile || '(none)'}. It is tied to the server connection, so it can only be changed after you Disconnect.` }]
+        : [{ name: 'profile', label: 'Type (optional): a name for this install, shown at the top and in saved file names', value: S.profile }]),
       { name: 'ownerColour', label: 'Colour for the owner screens (this phone)', type: 'select', value: S.ownerColour, options: opts },
       { name: 'workerColour', label: 'Colour for the worker screens', type: 'select', value: S.workerColour, options: opts },
       { name: 'ownerSave', label: 'Save button, without a server: on your phone', type: 'select', value: S.ownerSave, options: saveOpts },
@@ -844,7 +854,7 @@ const acts = {
       { type: 'note', label: "The save icon at the top of the screen saves to the server when one is connected. Without one it uses the choice above. Choosing a colour previews it. " + WRK() + "'s phone follows these choices after your next update." }
     ], f => {
       if (!f.ownerName.trim() || !f.workerName.trim()) return false;
-      emit('setup', { ownerName: f.ownerName.trim(), workerName: f.workerName.trim(), ownerColour: f.ownerColour, workerColour: f.workerColour, ownerSave: f.ownerSave, workerSave: f.workerSave });
+      emit('setup', setupFields({ ownerName: f.ownerName.trim(), workerName: f.workerName.trim(), ownerColour: f.ownerColour, workerColour: f.workerColour, ownerSave: f.ownerSave, workerSave: f.workerSave, ...(f.profile !== undefined ? { profile: f.profile.trim().replace(/\s+/g, ' ').slice(0, 40) } : {}) }));
     });
     for (const k of ['ownerColour', 'workerColour']) el.elements.namedItem(k).onchange = e => applyTheme(e.target.value);
     $('#dlg').addEventListener('close', () => applyTheme(), { once: true });
@@ -928,13 +938,14 @@ const acts = {
   startOwner: () => form('Set up as owner', [
     { name: 'ownerName', label: 'Your name', required: true },
     { name: 'workerName', label: "Worker's name", required: true },
+    { name: 'ptype', label: 'Type (optional): names this install, such as Smith house. Leave blank if you only run one' },
     { name: 'pin', label: 'Owner PIN (6 or more digits, keep it secret)', type: 'password', digits: true, required: true }
   ], f => {
     if (!/^\d{6,}$/.test(f.pin)) { alert('Use at least 6 digits.'); return false; }
     const salt = uid();
     pinHash(f.pin, salt).then(hash => {
       db = { role: 'owner', pairId: uid(), events: [], queue: [], sent: [], pin: { salt, hash } }; unlocked = true;
-      emit('setup', { ownerName: f.ownerName, workerName: f.workerName });
+      emit('setup', { ownerName: f.ownerName, workerName: f.workerName, profile: f.ptype.trim().replace(/\s+/g, ' ').slice(0, 40) });
       setTimeout(newRecoveryCode, 0);
     });
   }, 'Start'),
@@ -1009,7 +1020,7 @@ const TAB_ICONS = {
   'Penalties': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
   'Restrictions': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
   'Points': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
-  'Sync': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
+  'Settings': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
 };
 const SAVE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>';
 const EYE = { open: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>',
@@ -1195,6 +1206,9 @@ function applyPenalty(x, rule) {
     { name: 'note', label: 'Note (optional, ' + WRK() + ' will see it)' }
   ], f => emit('adjust', { amount: -x.points, reason: `Penalty: ${x.title}${rule ? ` \u2013 rule: ${rule.title}` : ''}${f.note.trim() ? ` (${f.note.trim()})` : ''}` }), `Deduct ${pts(x.points)}`);
 }
+
+/* " (type: X)" for a file from a named install, so a wrong file is easy to spot. */
+const typeNote = events => { try { const t = L.build(events).profile; return t ? ` (type: ${t})` : ''; } catch (e) { return ''; } };
 
 /* The app's accent colour for this phone's mode. A preview id overrides it while the names dialog is open. */
 function applyTheme(preview) {
@@ -1454,24 +1468,28 @@ function syncScreen() {
   const owner = db.role === 'owner';
   return `${typeof serverSection === 'function' ? serverSection() : ''}<h2>${typeof srvState !== 'undefined' && srvState ? 'Swap files (backup)' : 'Swap updates'}</h2><p>${n ? `<b>${owner ? 'Changes not yet saved to the owner file.' : `${n} change${n === 1 ? '' : 's'} not yet sent.`}</b>` : 'Nothing waiting to be sent.'}${db.lastSent ? ` Last saved ${nice(db.lastSent)}.` : ''}</p>
   <p>${owner ? 'Using two devices? Use one at a time: <b>update from the owner file before you start</b>, and save it when you finish. Choose Save to Files > shared folder > Replace.'
-    : `Save to Files > shared folder > replace your old file. To receive, pick <b>task-track-owner.txt</b>.`}</p>
+    : `Save to Files > shared folder > replace your old file. To receive, pick <b>${esc(ownerFileName())}</b>.`}</p>
   <div class="stack">${btn(owner ? 'Save owner file' : 'Save worker file', 'sendUpdate')}${fileBtn(owner ? 'Sync owner changes from another device' : 'Import owner data')}${owner ? fileBtn('Import worker changes') : ''}${btn(owner ? 'Copy owner data as text' : 'Copy worker changes as text', 'copy', '', 'quiet')}${btn(owner ? 'Paste worker changes text' : 'Paste owner data text', 'paste', '', 'quiet')}</div>
   ${db.role === 'owner' ? `<h2>Names and passwords</h2><div class="stack">${btn('Edit names and colours', 'names', '', 'quiet')}${btn('Change owner PIN', 'changePin', '', 'quiet')}${btn(`${S.workerName}'s PIN`, 'workerPin', '', 'quiet')}${btn('Change shared passphrase', 'changePass', '', 'quiet')}${btn('Change owner private passphrase', 'changeOwnerPass', '', 'quiet')}${btn('New recovery code', 'recoveryCode', '', 'quiet')}</div>` : ''}
   ${db.role === 'worker' ? `<h2>Out of step?</h2><div class="stack">${btn('Reconcile with ' + OWN(), 'reconcile', '', 'quiet')}</div>` : ''}
   <h2>Sounds</h2><p>Play a sound on this phone when a timer, restriction or penalty mode starts or finishes. It only plays while the app is open and the phone is not on silent.</p>
   <button type="button" role="switch" aria-checked="${soundPref()}" class="switch" data-act="sound" data-id=""><span>Timer sounds</span><b>${soundPref() ? 'On' : 'Off'}</b></button>
   <div class="stack">${btn('Play start sound', 'soundTest', 'start', 'quiet')}${btn('Play finished sound', 'soundTest', 'done', 'quiet')}</div>
-  <h2>Icon badge</h2><p>Shows a number on the app icon. While you have changes on this phone that you have not saved or sent yet, it shows how many (the same count as the red number on the Sync tab). Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you. It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
+  <h2>Icon badge</h2><p>Shows a number on the app icon. While you have changes on this phone that you have not saved or sent yet, it shows how many (the same count as the red number on the Settings tab). Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you. It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
   <button type="button" role="switch" aria-checked="${badgePref()}" class="switch" data-act="badge" data-id=""><span>Icon badge</span><b>${badgePref() ? 'On' : 'Off'}</b></button>
   <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
   ${whatsNew()}
   <h2>This phone</h2><p>${db.role === 'owner' ? 'Your record is on this device and in the owner file. Keep a copy of that file somewhere else now and then.' : OWN() + ' holds the master record. Nothing you ask for counts until they approve it.'}</p><div class="stack">${currentPin() ? btn('Lock now', 'lock', '', 'quiet') : ''}${btn('Erase this phone', 'reset', '', 'danger')}</div>`;
 }
-/* ---------- What's new (Sync screen) ----------
+/* ---------- What's new (Settings screen) ----------
    Newest first. Each entry says who it is for: 'both', 'owner' or 'worker'. An entry about something only the owner can see
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 67, title: 'Settings, and a type for each install', items: [
+    ['change', 'both', 'The Sync tab is now called Settings and has a cog icon. Everything that was there is still there.'],
+    ['new', 'owner', 'Give an install a type, a name such as Smith house, in Settings > Edit names and colours (or when you first set up). It is blank by default. It shows in a coloured pill in the middle of the top bar, goes into the names of the files you save (task-track-owner-smith-house.txt), and is saved with your data. ' + WRK() + "'s phone shows it too, and the saved worker file carries it in its name. Running several owners and workers on one server? A phone connects to its own type, so each keeps its own data. Ask for a code for a type on the server with invite --type."],
+    ['new', 'worker', 'The top of the screen can show a name for this install, chosen by ' + OWN() + ' (for example Smith house). It is also in the name of the file you save, so files from different installs are not mixed up.']] },
   { v: 66, title: 'Penalties with several restrictions', items: [['new', 'owner', 'A penalty can now apply more than one restriction. In New penalty or Edit, choose Apply a restriction and tick as many saved restrictions as you like. Applying it starts them all together, each with its own saved length, and you can add one comment for ' + WRK() + '. A rule linked to such a penalty fills in the first restriction and ticks the rest when ' + WRK() + ' tells you it was broken. Penalties made before this update keep their single restriction.']] },
   { v: 65, title: 'Restrictions pill is red', items: [['change', 'both', 'The padlock in the header that shows active restrictions is now bright red with a white icon and number, with a white outline, so it stands out clearly on any app colour.']] },
   { v: 64, title: 'Wrong PIN keeps the box open', items: [['fix', 'both', 'Typing a wrong PIN or passphrase no longer closes its box. A message says it was wrong, the box is cleared with the cursor back in it, and you can type it again. Tap Cancel to close the box.']] },
@@ -1486,7 +1504,7 @@ const NOTES = () => [
     ['new', 'owner', 'A floppy-disk icon at the top of every screen, left of the restrictions icon, shows how many changes are not saved yet and is greyed out when there are none. Tap it to save to the server if you are connected, otherwise as a file or as copied text. Under Names and colours you choose which, separately for your phone and ' + WRK() + "'s."]] },
   { v: 56, title: 'Restrictions in the header', items: [['new', 'both', 'When a restriction is active, a padlock with the number of active restrictions appears at the top of every screen. Tap it to go straight to the Restrictions tab.']] },
   { v: 55, title: 'Earn the points for a reward', items: [['new', 'worker', 'A reward you cannot afford yet now has a Find tasks to earn it button. It lists the tasks you could take on, with the ones that cover the shortfall on their own first. Pick one and Accept task starts it.'], ['new', 'owner', WRK() + ' now has a Find tasks to earn it button on rewards they cannot afford yet. It lists the available tasks and lets them take one on from there. It works like Accept task.']] },
-  { v: 54, title: 'Icon badge shows unsaved changes', items: [['new', 'both', 'The number on the Home Screen icon now also counts changes on this phone that have not been saved or sent yet, the same as the red number on the Sync tab. It clears once you save, send or sync. It needs the Icon badge setting to be on.']] },
+  { v: 54, title: 'Icon badge shows unsaved changes', items: [['new', 'both', 'The number on the Home Screen icon now also counts changes on this phone that have not been saved or sent yet, the same as the red number on the Settings tab. It clears once you save, send or sync. It needs the Icon badge setting to be on.']] },
   { v: 53, title: 'Log a task as done', items: [['new', 'owner', 'Each task on your list has a Log as done button for work ' + WRK() + ' has already done. You rank it straight away, the points are added and the task closes, with no assigning or approving first. ' + WRK() + ' sees it in their history after your next update.']] },
   { v: 52, title: 'Icons on the tab bar', items: [['new', 'both', 'Each tab along the bottom now has an icon above its name, and the count badges sit on the icons.']] },
   { v: 51, title: 'Paste boxes fill themselves in', items: [['new', 'both', 'When you open a paste box and your clipboard already holds an update, the box is filled in for you. Other copied text is never pasted in. Your iPhone may ask you to allow the paste.']] },
@@ -1494,7 +1512,7 @@ const NOTES = () => [
     ['change', 'both', 'Every length of time is now typed with units: w weeks, d days, h hours, m minutes, s seconds. For example 3w 4d 12h 30m, 90m or 45s. Countdowns use the same style.'],
     ['new', 'owner', 'Timers and restrictions can now last up to a year. Lengths you saved before carry over unchanged.']] },
   { v: 49, title: "What's new", items: [
-    ['new', 'both', 'This list on the Sync screen summarises each release. The latest is marked New until you tap a release.']] },
+    ['new', 'both', 'This list on the Settings screen summarises each release. The latest is marked New until you tap a release.']] },
   { v: 48, title: 'Starting, progress and ranking', items: [
     ['new', 'owner', `Taking on a task no longer waits for you. Your phone records it when it imports ${WRK()}'s changes, always at your own price. Only finishing and giving up need approval.`],
     ['new', 'worker', `Taking on a task starts it straight away. Only finishing and giving up need ${OWN()}'s approval.`],
@@ -1509,7 +1527,7 @@ const NOTES = () => [
     ['fix', 'both', 'Import buttons could do nothing on iPhone if the screen redrew while the file chooser was open. Fixed.']] },
   { v: 0, title: 'Sync and sign-in', items: [
     ['new', 'both', 'Automatic sync through your own server while the app is open. Everything is encrypted before it leaves the phone.'],
-    ['new', 'both', 'Sign-in lasts 3 days and renews itself each day. A phone that has been away reconnects with a new one-hour code (Sync > Reconnect).'],
+    ['new', 'both', 'Sign-in lasts 3 days and renews itself each day. A phone that has been away reconnects with a new one-hour code (Settings > Reconnect).'],
     ['new', 'owner', 'A second owner phone can be added from the owner file. Use one at a time, and update it before you start.'],
     ['new', 'worker', `Any number of phones. Reconcile with ${OWN()} replaces this phone's data with the latest, whenever you need it.`],
     ['new', 'both', 'Reload app switches to a new version in one tap, and says when one is ready.'],
@@ -1550,7 +1568,7 @@ function whatsNew() {
     return `<details class="notes" data-rel="${esc(key)}" ${open ? 'open' : ''}><summary>${n.v ? `Version ${n.v} \u00b7 ` : ''}${esc(n.title)}${i === 0 && fresh ? ' <b class="chip new">New</b>' : ''}</summary><ul>${n.items.map(x => `<li><b class="chip ${x[0]}">${noteKinds[x[0]]}</b> ${esc(x[2])}</li>`).join('')}</ul></details>`;
   }).join('');
 }
-// remember what is open across redraws (the Sync screen redraws often)
+// remember what is open across redraws (the Settings screen redraws often)
 document.addEventListener('toggle', e => {
   const d = e.target; if (!d.classList || !d.classList.contains('notes')) return;
   const key = d.dataset.rel; if (d.open) { openNotes.add(key); openNotes.delete('closed:' + key); } else { openNotes.delete(key); openNotes.add('closed:' + key); }
@@ -1569,7 +1587,7 @@ const screens = {
     Penalties: penaltiesScreen,
     Restrictions: restrictionsScreen,
     Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + section('History', history(), 'No points yet.'),
-    Sync: syncScreen
+    Settings: syncScreen
   },
   worker: {
     Rules: rulebook,
@@ -1578,7 +1596,7 @@ const screens = {
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (L.locked(S, new Date()) ? banner(`Rewards are unavailable until ${when(L.locked(S, new Date()).until)}.`) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
     Points: () => section('History', history(), 'No points yet.'),
-    Sync: syncScreen
+    Settings: syncScreen
   }
 };
 
@@ -1627,7 +1645,7 @@ function render() {
   }
   const views = screens[db.role];
   if (!views[tab]) tab = Object.keys(views)[0];
-  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="hr"><div class="chips">${saveChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
+  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${saveChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
   const live = restrs('active').length;
   $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + views[tab]();
   filterRules();
@@ -1635,7 +1653,7 @@ function render() {
   const must = jobs(...OPEN).filter(j => j.mandatory).length;
   const fines = db.role === 'owner' ? penaltiesDue().length + db.queue.length : 0; // things waiting in the Inbox
   const navEl = $('nav'), keepLeft = navEl.scrollLeft;
-  const badge = { Sync: n, 'To do': must, Restrictions: live, Rewards: news().length, Inbox: fines };
+  const badge = { Settings: n, 'To do': must, Restrictions: live, Rewards: news().length, Inbox: fines };
   navEl.innerHTML = Object.keys(views).map(k => `<button type="button" data-act="tab" data-id="${k}" class="${k === tab ? 'on' : ''}"><span class="ic">${TAB_ICONS[k] || ''}${badge[k] ? `<i>${badge[k]}</i>` : ''}</span><span>${k}</span></button>`).join('');
   // many tabs: the row scrolls sideways; keep its position and make sure the open tab is in view
   navEl.scrollLeft = keepLeft;
@@ -1682,7 +1700,7 @@ function soundStates() {
 /* ---------- icon badge, and alerts when the app is on screen no more ---------- */
 const badgePref = () => { try { return localStorage.getItem('task-track-badge') === '1'; } catch (e) { return false; } };
 const setBadgePref = on => { try { localStorage.setItem('task-track-badge', on ? '1' : '0'); } catch (e) { alert('This phone would not save the setting.'); } };
-// Tasks in progress, plus reward timers running, plus changes on this phone that have not been saved or sent yet (the same figure as the red count on the Sync tab).
+// Tasks in progress, plus reward timers running, plus changes on this phone that have not been saved or sent yet (the same figure as the red count on the Settings tab).
 // Unsaved changes take over the badge while there are any; otherwise it counts tasks in progress and running reward timers.
 const badgeCount = () => pendingCount() || jobs('accepted', 'redo').length + [...S.buys.values()].filter(b => L.timerStatus(b, new Date()) === 'running').length;
 let badgeLast = -1;

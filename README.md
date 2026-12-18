@@ -25,7 +25,7 @@ Only the owner's devices can change the record. A worker file holds requests onl
 - **task-track-worker-xxxx.txt:** one per worker device, holding that device's requests.
 
 ## First use
-1. Owner: "Set up as owner" and set a PIN. Sync > Save owner file. You choose a shared passphrase, tap again, choose an owner passphrase, tap again, then Save to Files in the shared folder.
+1. Owner: "Set up as owner" and set a PIN. Settings > Save owner file. You choose a shared passphrase, tap again, choose an owner passphrase, tap again, then Save to Files in the shared folder.
 2. Worker: Import owner's file > enter the shared passphrase (tell it face to face).
 
 ## More devices
@@ -34,7 +34,7 @@ Only the owner's devices can change the record. A worker file holds requests onl
 - **Worker:** any number of devices. Each imports the owner file, and Reconcile with owner resets a device to it at any time. A request appears on their other devices after you have imported it and saved the owner file.
 
 ## Day to day
-- Worker: Sync > Send > Save to Files > shared folder.
+- Worker: Settings > Send > Save to Files > shared folder.
 - Owner: Import worker changes (one per worker device), deal with the Inbox, Save owner file > Replace.
 
 ## Security
@@ -42,10 +42,10 @@ Only the owner's devices can change the record. A worker file holds requests onl
 - Never share the owner passphrase. The worker can delete or overwrite files in the folder, so keep an occasional copy of the owner file elsewhere.
 - PINs lock the screen; they do not encrypt data on the device. Use an iPhone passcode.
 
-## Names, PINs and passphrases (owner: Sync > Names and passwords)
+## Names, PINs and passphrases (owner: Settings > Names and passwords)
 Change names, owner PIN, worker PIN, either passphrase, or the recovery code, then save the owner file. Nothing can be viewed once set, only replaced. A forgotten owner PIN needs the recovery code.
 
-## App colours (owner: Sync > Names and passwords > Edit names and colours)
+## App colours (owner: Settings > Names and passwords > Edit names and colours)
 Choose a colour for the owner screens and another for the worker screens: green, orange, blue, purple, teal, pink or slate grey. The owner screens start green and the worker screens orange. Red isn't offered, because the app uses red for mandatory tasks and warnings. Choosing a colour previews it at once, and Cancel puts the saved colour back. Each has a lighter version for dark mode, checked to stay readable. The worker's phone changes the next time they import your update.
 
 ## Hiding history lines (owner: Points tab)
@@ -70,13 +70,22 @@ Late work without a deduction is only flagged. There are no notifications, so se
 The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
 A penalty can apply points or one or more saved restrictions (tick as many as you like in the penalty form). Applying one with several restrictions starts them all together, each for its own saved length, with an optional start time and one comment for the worker. If a rule is linked to such a penalty, the owner's form for a rule the worker says was broken fills in the first restriction and ticks the others.
 
+## Type (several installs)
+
+The **type** is an optional name for one install, for example `Smith house`. It is blank by default. The owner sets it when first setting up, or later under **Settings > Edit names and colours**. It is saved with the owner data, so the worker's phone gets it with the next update.
+
+- **In the app:** a coloured pill in the middle of the top bar shows it, on both phones.
+- **In saved files:** the owner file is `task-track-owner-smith-house.txt` and a worker file is `task-track-worker-1a2b-smith-house.txt` (letters and digits only, lower case). With no type the names are unchanged, `task-track-owner.txt` and `task-track-worker-1a2b.txt`. Several installs can then share one folder without overwriting each other.
+- **On a server:** each type is its own install, with its own owner file, workers and invite codes. A phone joins the type it was set up with (capitals and extra spaces are ignored). While connected the type cannot be edited; Disconnect first. See `server/README.md`.
+- **A wrong file:** a file from a different install is refused as before, and the message now names its type.
+
 ## Typing a length of time
 
 Every duration box takes letters for the units: `w` weeks, `d` days, `h` hours, `m` minutes and `s` seconds, for example `3w 4d 12h 30m`, `90m` or `45s`. Use each unit once, in any order; spaces and commas are optional and capitals are fine. A blank box means no timer, or a restriction that lasts until you lift it, and so does `0`. The longest length is a year (`365d`). A bare number such as `30` is refused, because it could mean minutes or hours. This covers task and reward timers, saved and one-off restrictions, and the give-up penalty. Countdowns use the same style. Lengths saved earlier carry over unchanged.
 
 ## What's new
 
-The Sync screen ends with a **What's new** list: one block per release, newest first, with older changes grouped by topic. The latest release is open and marked **New** until you tap a release. Each phone shows only what is relevant to it: notes about owner-only features are never shown on the worker's phone.
+The Settings screen ends with a **What's new** list: one block per release, newest first, with older changes grouped by topic. The latest release is open and marked **New** until you tap a release. Each phone shows only what is relevant to it: notes about owner-only features are never shown on the worker's phone.
 
 ## Progress, starting and giving up tasks
 
@@ -87,7 +96,7 @@ The Sync screen ends with a **What's new** list: one block per release, newest f
 
 ## Names
 
-The owner sets both names under **Sync > Names and passwords > Edit names and colours**. Both phones then use them in place of the words "owner" and "worker": headings, messages and buttons that refer to a person. While the app is locked, or before first set-up, the plain words are shown instead. Things that are not a person keep their names, such as the owner file, the owner PIN and passphrases, and file names. The Rulebook is titled with the worker's name.
+The owner sets both names under **Settings > Names and passwords > Edit names and colours**. Both phones then use them in place of the words "owner" and "worker": headings, messages and buttons that refer to a person. While the app is locked, or before first set-up, the plain words are shown instead. Things that are not a person keep their names, such as the owner file, the owner PIN and passphrases, and file names. The Rulebook is titled with the worker's name.
 
 ## Worker Rulebook
 The Rules tab holds themes (for example Cleaning) with items under each. Only the owner can add, edit or delete. Send an update for changes to reach the worker, who gets a read-only, searchable copy and lands on this screen when opening the app.
@@ -119,14 +128,14 @@ After editing any file, change VERSION in sw.js, then close and reopen the app t
 - **Apply penalty** on the rule deducts it after you confirm. The worker sees only "Break this and lose N points" on that rule, not your penalty list. It updates when you next send an update.
 
 ## Sounds
-**Sync > Sounds > Timer sounds** (off by default, set on each phone separately). It plays a rising two-note tone when a task or reward timer, a restriction or penalty mode starts (automatically, or started by you or the worker), and a falling tone when it ends. The two **Play** buttons let you hear them. Sounds only play while the app is open on screen, and iPhones keep them quiet when the side switch is on silent. Tap anywhere once after opening the app to let the phone play sound.
+**Settings > Sounds > Timer sounds** (off by default, set on each phone separately). It plays a rising two-note tone when a task or reward timer, a restriction or penalty mode starts (automatically, or started by you or the worker), and a falling tone when it ends. The two **Play** buttons let you hear them. Sounds only play while the app is open on screen, and iPhones keep them quiet when the side switch is on silent. Tap anywhere once after opening the app to let the phone play sound.
 
-The owner buttons on the Sync tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's mirror them: Save worker file, Import owner data, Copy worker changes as text, Paste owner data text.
+The owner buttons on the Settings tab are named: Save owner file, Sync owner changes from another device, Import worker changes, Copy owner data as text, Paste worker changes text. The worker's mirror them: Save worker file, Import owner data, Copy worker changes as text, Paste owner data text.
 
 When you open a paste box, it fills itself in if your clipboard already holds a Task Track update. Anything else you have copied is left alone. An iPhone may ask you to allow the paste the first time.
 
 ## Alerts when the app is closed (with the server)
-If you use the sync server, **Sync > Alerts when the app is closed** makes your phone get an alert, with the standard alert sound and the icon badge number, when a timer, restriction or penalty mode starts or ends, even with the app closed. Set it up once on the Mac mini (`server/README.md`, "Alerts when the app is closed"), then switch it on in the Home Screen app on each phone and allow notifications.
+If you use the sync server, **Settings > Alerts when the app is closed** makes your phone get an alert, with the standard alert sound and the icon badge number, when a timer, restriction or penalty mode starts or ends, even with the app closed. Set it up once on the Mac mini (`server/README.md`, "Alerts when the app is closed"), then switch it on in the Home Screen app on each phone and allow notifications.
 - The alert says only "A timer has finished" or "A restriction has started", never which one. The server learns the times, not the contents.
 - The phone gives the server its list of coming starts and ends whenever the app is open and as you leave it. If something starts while the app is closed, that phone has no alert for it until the app is next opened.
 - The app's own start and finish tones play only while the app is open, so with the app open you may hear both.
@@ -150,7 +159,7 @@ The icon pictures are drawn from `icons-src/` and made by `node tools/make-icons
 A wrong PIN or passphrase does not close its box. You get a message, the box is cleared with the cursor back in it, and anything else you typed (such as a new PIN) is kept. Type it again, or tap **Cancel** to close the box.
 
 ## Icon badge
-**Sync > Icon badge** puts a number on the app icon. While this phone has changes that have not been saved or sent yet, it shows how many (the same count as the red number on the Sync tab) and nothing else. Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you; saving the owner file, sending your update or a server sync clears that part. Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
+**Settings > Icon badge** puts a number on the app icon. While this phone has changes that have not been saved or sent yet, it shows how many (the same count as the red number on the Settings tab) and nothing else. Otherwise it shows tasks in progress plus reward timers that are running (a task with a timer counts once). Close the app with unsaved changes and the icon keeps reminding you; saving the owner file, sending your update or a server sync clears that part. Turn it on from the Home Screen app (iOS 16.4 or later) and allow notifications when asked. The number updates while the app is open and stays at its last value after you close it. Without the server's alerts (above), a web app cannot run, sound an alert or update the badge while it is closed, so a timer ending with the app closed makes no sound and sends no alert. With them on, the server's alerts also update the badge while the app is closed.
 
 ## Timers on tasks and rewards
 - When adding or editing a task or reward you can set a **Timer length** (leave it blank for no timer) and who starts it. Lengths are typed like `1h 30m` or `3w 4d 12h 30m`: see **Typing a length of time** below.
@@ -163,8 +172,8 @@ A wrong PIN or passphrase does not close its box. You get a message, the box is 
 A floppy-disk icon sits at the top of every screen, to the left of the restrictions icon. Its number is how many changes this phone has not saved yet. It is greyed out and cannot be tapped when there is nothing to save.
 - **Connected to the server:** tapping it syncs now, so the changes go to the server straight away. (With a server, changes also go by themselves; the icon is for when you want to be sure, or the phone was offline.) The count means changes the server does not have yet, so saving a backup file by hand does not clear it.
 - **No server:** tapping it does the usual save for that phone: on the owner's phone Save owner file, on the worker's phone Save worker file, or, if you prefer, copying the changes as text.
-- **Choosing which (owner):** in Sync > Names and passwords > Edit names and colours, **Save button, without a server** is set separately for your phone and the worker's. The worker's phone follows your choice after your next update. The default is to save a file.
-- **Where else the number shows:** the red number on the Sync tab and the Home Screen icon badge use the same count.
+- **Choosing which (owner):** in Settings > Names and passwords > Edit names and colours, **Save button, without a server** is set separately for your phone and the worker's. The worker's phone follows your choice after your next update. The default is to save a file.
+- **Where else the number shows:** the red number on the Settings tab and the Home Screen icon badge use the same count.
 
 ## Telling about a broken rule
 - Each rule in the worker's Rulebook has a **Tell [owner] I broke this** button. The worker says how it was broken, and it goes to the owner's Inbox as **Broke a rule**. Nothing changes until the owner decides, and the worker sees the rule marked as told.
@@ -176,7 +185,7 @@ A floppy-disk icon sits at the top of every screen, to the left of the restricti
 - When you start a restriction (saved, one-off or from a give-up) you can add details of what is required and a separate comment for the worker. For a saved restriction the details are filled in and can be added to. The comment shows on both phones under the details, and can be edited while the restriction runs, or before a scheduled one starts.
 A restriction takes no points. It asks the worker to do, or not do, something for a while (for example "No phone this evening").
 - **Owner:** the **Restrictions** tab holds your saved list (with groups and search). **Start** one now or later, or use **One-off restriction** for one you do not want to keep. Set how long it lasts (for example `2d 6h`), an end time, or neither (it then lasts until you end it). **Edit** or **End now** at any time.
-- **Scheduled:** one with a start time in the future is shown only to you. It is held back from the worker's file until it starts. When the start time passes while your app is open, it is released and counts as a change to send (the Sync tab shows it, or it goes by itself if you use the server). If your app was closed, this happens the next time you open it, and the worker's countdown still ends at the time you set.
+- **Scheduled:** one with a start time in the future is shown only to you. It is held back from the worker's file until it starts. When the start time passes while your app is open, it is released and counts as a change to send (the Settings tab shows it, or it goes by itself if you use the server). If your app was closed, this happens the next time you open it, and the worker's countdown still ends at the time you set.
 - **Penalties:** a penalty can now either deduct points or apply a restriction. Choose **What happens** when you add or edit it. **Apply** starts the restriction (you can set when) and takes no points. Linked to a rule, the worker sees "Break this and a restriction may apply".
 - **Worker:** a **Restrictions** tab (with a red count) and a red notice on other tabs show what is active, with the time left. They cannot dismiss one.
 - **Lifting early:** the worker taps **Ask to lift early** and offers either points or a different restriction in words, with its own end time. It arrives in your Inbox. **Approve** ends the restriction (and takes the points, or starts the new one-off restriction). **Amend** lets you change the points, the wording or the end time first. **Turn down** changes nothing and tells the worker, with your reason.
@@ -194,7 +203,7 @@ A restriction takes no points. It asks the worker to do, or not do, something fo
 - On **Tasks**, **One-off task** sends a single task with details and an optional deadline straight to the worker. It is not added to your task list.
 
 ## Locking
-- Once you enter a PIN, the app stays unlocked until it has been idle for 5 minutes. Time spent away from the app counts as idle. **Lock** on the Sync tab locks it straight away.
+- Once you enter a PIN, the app stays unlocked until it has been idle for 5 minutes. Time spent away from the app counts as idle. **Lock** on the Settings tab locks it straight away.
 
 ## Updating
 Upload the new files over the old ones. Then tap **Sync** > **Reload app** on each phone (or the **A new version is ready** notice). Your data is kept.
@@ -203,4 +212,4 @@ Upload the new files over the old ones. Then tap **Sync** > **Reload app** on ea
 - If you run the Task Track server, both phones sync by themselves while the app is open: **Sync** > **Connect to server**. The owner's changes are saved automatically and the worker's requests are sent automatically. The server stores only encrypted files.
 - Your old files still work as backups and for moving data: connect a phone that already has your data and it sends it to the server. After restoring a file, tap **Replace server data with this phone** if the server offers it.
 - Use **Invite a device** to add the worker's phone or another phone of yours, and **Devices** to remove one. A code works once, for 1 hour. The file swapping above keeps working as a backup.
-- A phone signs itself in again every day while you use the app. If a phone isn't opened for 3 days, its sign-in runs out: a red notice appears and syncing pauses, but nothing on the phone is lost. Tap **Reconnect** on Sync and enter a new code. For the worker, you make the code (Sync > **Invite a device**). For your own phone, make it on the server with `python3 task_track_server.py invite --role owner`.
+- A phone signs itself in again every day while you use the app. If a phone isn't opened for 3 days, its sign-in runs out: a red notice appears and syncing pauses, but nothing on the phone is lost. Tap **Reconnect** on Sync and enter a new code. For the worker, you make the code (Settings > **Invite a device**). For your own phone, make it on the server with `python3 task_track_server.py invite --role owner`.

@@ -52,7 +52,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'file', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'file', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -201,7 +201,7 @@
       const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
       const set = (x, patch) => Object.assign(x, patch, { at: e.at });
       switch (e.type) {
-        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); s.ownerSave = d.ownerSave === 'copy' ? 'copy' : 'file'; s.workerSave = d.workerSave === 'copy' ? 'copy' : 'file'; break;
+        case 'setup': s.ownerName = str(d.ownerName) || 'Owner'; s.workerName = str(d.workerName) || 'Worker'; s.ownerColour = colourOr(d.ownerColour, 'green'); s.workerColour = colourOr(d.workerColour, 'orange'); s.ownerSave = d.ownerSave === 'copy' ? 'copy' : 'file'; s.workerSave = d.workerSave === 'copy' ? 'copy' : 'file'; if (d.profile !== undefined) s.profile = str(d.profile).trim().replace(/\s+/g, ' ').slice(0, 40); break;
         case 'restr.hide': s.hiddenRestr.add(str(d.id)); break;      // only tidies the owner's history list
         case 'restr.show': s.hiddenRestr.delete(str(d.id)); break;
         case 'restr.purge': {                                         // an ended restriction is deleted for good; the points it moved stay

@@ -75,12 +75,14 @@ async function connectServer(url, code, name) {
   url = cleanUrl(url);
   if (!url) return alert('Enter the server address, starting with https://');
   let r;
-  try { r = await api('POST', '/api/redeem', JSON.stringify({ code, name }), { 'Content-Type': 'application/json' }, { url }); }
+  try { r = await api('POST', '/api/redeem', JSON.stringify({ code, name, profile: TYPE() }), { 'Content-Type': 'application/json' }, { url }); }
   catch (e) { return alert("Can't reach that address. Check it and your internet connection."); }
   if (r.status !== 200) return alert(r.data && r.data.error || 'The server refused that code.');
   if (db && db.role !== r.data.role) return alert(`That code is for the ${r.data.role}, but this phone is set up as the ${db.role}. Nothing was changed.`);
-  srvState = { url, token: r.data.token, device: r.data.device, role: r.data.role, got: Date.now(), expires: r.data.expires, name: String(name || '').slice(0, 40), ownerVersion: 0, workerVersions: {} };
+  srvState = { url, token: r.data.token, device: r.data.device, role: r.data.role, got: Date.now(), expires: r.data.expires, name: String(name || '').slice(0, 40), ownerVersion: 0, workerVersions: {}, profile: String(r.data.profile || '') };
   srvKeep(); net.conflict = false; net.problem = '';
+  // a phone with no type takes the install's type from the server code; the owner's record then carries it
+  if (db && db.role === 'owner' && !TYPE() && r.data.profile) emit('setup', setupFields({ profile: r.data.profile }));
   toast('Connected to the server.');
   syncNow(true); render();
 }
@@ -90,7 +92,7 @@ async function connectServer(url, code, name) {
 async function reconnectServer(code) {
   const old = srvState; if (!old) return;
   let r;
-  try { r = await api('POST', '/api/redeem', JSON.stringify({ code, name: old.name || '', token: old.token }), { 'Content-Type': 'application/json' }, { url: old.url }); }
+  try { r = await api('POST', '/api/redeem', JSON.stringify({ code, name: old.name || '', token: old.token, profile: TYPE() }), { 'Content-Type': 'application/json' }, { url: old.url }); }
   catch (e) { return alert("Can't reach the server. Check your internet connection and try again."); }
   if (r.status !== 200) return alert(r.data && r.data.error || 'The server refused that code.');
   if (r.data.role !== old.role) return alert(`That code is for the ${r.data.role}, but this phone is the ${old.role}. Nothing was changed.`);
@@ -100,7 +102,7 @@ async function reconnectServer(code) {
   toast('Reconnected to the server.');
   syncNow(true); if (typeof pushPref === 'function' && pushPref()) pushUpload(true); render();
 }
-const signedOutBanner = () => (srvState && srvState.signedOut ? banner(srvState.signedOut === 'expired' ? 'Server sign-in ran out. Open Sync and tap Reconnect.' : 'This phone was removed from the server. Open Sync and tap Reconnect.') : '');
+const signedOutBanner = () => (srvState && srvState.signedOut ? banner(srvState.signedOut === 'expired' ? 'Server sign-in ran out. Open Settings and tap Reconnect.' : 'This phone was removed from the server. Open Settings and tap Reconnect.') : '');
 
 async function pullOwnerFile(manual) {
   const have = srvState.ownerVersion;
@@ -140,7 +142,7 @@ async function pullWorkerFiles() {
 }
 async function pushOwnerFile(manual) {
   if (!db || db.role !== 'owner' || !dirtyOwner() || net.conflict) return;
-  if (!secret || !ownerSecret) { if (manual) ready(); else net.problem = 'Set your passphrases to start syncing (Sync > Save owner file).'; return; }
+  if (!secret || !ownerSecret) { if (manual) ready(); else net.problem = 'Set your passphrases to start syncing (Settings > Save owner file).'; return; }
   const out = await ownerFile();
   const r = await api('PUT', '/api/owner', out.text, { 'If-Match': String(srvState.ownerVersion), 'Content-Type': 'text/plain' });
   if (r.status === 200) { out.done(); srvState.ownerVersion = r.data.version; srvState.pushedMark = db.savedMark; srvKeep(); return; }
@@ -170,7 +172,7 @@ async function syncNow(manual) {
   refreshSync();
   if (net.again) { net.again = false; setTimeout(() => syncNow(false), 300); }
 }
-function refreshSync() { if (tab === 'Sync' && !$('#dlg').open && document.activeElement.tagName !== 'INPUT') render(); }
+function refreshSync() { if (tab === 'Settings' && !$('#dlg').open && document.activeElement.tagName !== 'INPUT') render(); }
 let soonTimer = null;
 function syncSoon() { if (!srvState || net.busy) { if (net.busy) net.again = true; return; } clearTimeout(soonTimer); soonTimer = setTimeout(() => syncNow(false), 1500); }
 setInterval(() => { if (srvState && !document.hidden) syncNow(false); }, 30000);
@@ -229,7 +231,7 @@ async function pushUpload(force) {
     if (r.status !== 200) throw new Error((r.data && r.data.error) || 'The server did not accept the alerts.');
     pushNet.sig = sig; pushNet.count = r.data.alerts; pushNet.problem = '';
   } catch (e) { pushNet.problem = friendly(e); pushNet.sig = ''; }
-  finally { pushNet.busy = false; if (tab === 'Sync' && !$('#dlg').open && document.activeElement.tagName !== 'INPUT') render(); }
+  finally { pushNet.busy = false; if (tab === 'Settings' && !$('#dlg').open && document.activeElement.tagName !== 'INPUT') render(); }
 }
 async function pushEnable() {
   if (!srvState) return alert('Connect to your server first. It is the server that sends the alerts.');
@@ -256,7 +258,7 @@ function serverSection() {
   if (!srvState) return `<h2>Sync by server</h2><p>Optional. Updates then move between the two phones by themselves, with no files to save or pick. You need the address and a code from the person who runs the server.</p><div class="stack">${btn('Connect to server', 'connect', '', 'quiet')}</div>`;
   const host = srvState.url.replace(/^https?:\/\//, ''), owner = db && db.role === 'owner';
   const when = net.at ? new Date(net.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'not yet';
-  return `<h2>Sync by server</h2><p><b>Connected</b> to ${esc(host)} as the ${esc(srvState.role)}. Last synced: ${when}.${net.busy ? ' Syncing\u2026' : ''}</p>
+  return `<h2>Sync by server</h2><p><b>Connected</b> to ${esc(host)} as the ${esc(srvState.role)}.${srvState.profile ? ` Type: ${esc(srvState.profile)}.` : ''} Last synced: ${when}.${net.busy ? ' Syncing\u2026' : ''}</p>
     ${net.problem ? `<p class="late">${esc(net.problem)}</p>` : ''}
     <div class="stack">${srvState.signedOut ? btn('Reconnect', 'reconnect') : btn('Sync now', 'syncNow')}${net.conflict && owner ? btn("Use the server's version", 'useServer', '', 'quiet') : ''}${net.older && owner ? btn('Replace server data with this phone', 'pushAll', '', 'quiet') : ''}${owner ? btn('Invite a device', 'invite', '', 'quiet') + btn('Devices', 'devices', '', 'quiet') : ''}${btn('Disconnect', 'disconnect', '', 'quiet')}</div>
     <p class="empty">Syncs while the app is open, and again whenever you open it. A phone cannot sync in the background. The phone signs itself in again every day. If it isn't opened for 3 days, it needs a new code (Reconnect).</p>
@@ -275,7 +277,7 @@ Object.assign(acts, {
   reconnect: () => form('Reconnect to server', [
     { type: 'note', label: (srvState && srvState.role === 'owner'
       ? 'On the server, run: python3 task_track_server.py invite --role owner (add --data-dir if you set one). Or use Invite a device on another owner phone.'
-      : `Ask ${S.ownerName || 'the owner'} to make a code: Sync > Invite a device.`) + ' The code works once, for 1 hour. Your data on this phone is kept.' },
+      : `Ask ${S.ownerName || 'the owner'} to make a code: Settings > Invite a device.`) + ' The code works once, for 1 hour. Your data on this phone is kept.' },
     { name: 'code', label: 'New code', required: true }
   ], f => { reconnectServer(f.code); }, 'Reconnect'),
   pushToggle: () => (pushPref() ? pushDisable() : pushEnable()),
