@@ -70,7 +70,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [] });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -198,6 +198,7 @@
      move when the owner confirms (job.penalty). "In time" = marked done by the
      deadline and not rejected or sent back. */
   function finalise(s, waiting, now) {
+    accrue(s, now); odCheck(s, new Date(now).toISOString(), 'now');
     for (const x of [...s.jobs.values(), ...s.buys.values()]) {
       const anchor = x.acceptedAt || x.approvedAt;
       if (x.minutes > 0 && x.mode === 'fixed' && !x.timer && anchor) x.timer = { start: fixedStart(anchor, x.fixedAt) };
@@ -214,10 +215,60 @@
     return s;
   }
 
+  /* Overdraft. The owner lets the balance go below zero, down to -limit, for purchases. While it is below zero:
+     a charge comes off at 8am each day (a fixed number, or a percentage of the amount below zero, rounded up),
+     and the owner's chosen restrictions are active. They end by themselves once the balance is 0 or more.
+     Both are worked out from the events and the clock, the same way on every phone, so nothing has to be sent for them. */
+  function odCharge(od, balance) {
+    if (!od || balance >= 0 || !(od.value > 0) || od.kind === 'none') return null;
+    if (od.kind === 'fixed') return { amount: od.value, text: `${od.value} pt${od.value === 1 ? '' : 's'} a day` };
+    const raw = -balance * od.value / 100, amount = Math.max(1, Math.ceil(raw - 1e-9));
+    return { amount, text: `${od.value}% of ${-balance} pts = ${+raw.toFixed(2)}${amount !== raw ? `, rounded up to ${amount} pt${amount === 1 ? '' : 's'}` : ' pts'}` };
+  }
+  const next8 = t => { const d = new Date(t), x = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 8); return x > d ? x : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 8); };
+  function accrue(s, upTo) {
+    const end = new Date(upTo);
+    if (!s._clock) { s._clock = end.toISOString(); return; }
+    if (!(end > new Date(s._clock))) return;
+    if (!odCharge(s.overdraft, s.balance)) { s._clock = end.toISOString(); return; }   // nothing to charge: the balance cannot change between events
+    for (let t = next8(s._clock), k = 0; t <= end && k < 1000; t = next8(t), k++) {
+      const c = odCharge(s.overdraft, s.balance);
+      if (!c) continue;
+      s.balance -= c.amount;
+      s.ledger.push({ id: 'od:' + day(t), at: t.toISOString(), amount: -c.amount, reason: `Overdraft charge: ${c.text}`, balance: s.balance });
+      odCheck(s, t.toISOString(), 'c' + day(t));
+    }
+    s._clock = end.toISOString();
+  }
+  function odRestr(s, x, id, at) {
+    if (s.purged.has(id)) return;
+    s.restrs.set(id, { id, title: x.title, details: x.details, note: '', start: at, end: '', oneOff: false, replaces: '', noEarn: x.noEarn, noBuy: x.noBuy, untilJobs: [], endedAt: '', lifted: false, released: true, at, overdraft: true });
+    s.odSpell.ids.push(id);
+  }
+  /* The owner changed the overdraft restrictions while the balance is below zero: the change applies straight away.
+     Ones still wanted carry on; ones taken off end; new ones start. */
+  function odChange(s, at, key) {
+    if (!s.odSpell) return;
+    const want = s.overdraft.restrs, live = s.odSpell.ids.map(id => s.restrs.get(id)).filter(r => r && !r.endedAt);
+    s.odSpell.ids = [];
+    for (const r of live) if (want.some(x => x.title === r.title)) s.odSpell.ids.push(r.id); else { r.endedAt = at; r.odEnded = true; }
+    want.forEach((x, k) => { if (!live.some(r => r.title === x.title && !r.endedAt)) odRestr(s, x, `od:${key}:${k}`, at); });
+  }
+  function odCheck(s, at, key) {
+    if (s.balance < 0 && !s.odSpell) {
+      s.odSpell = { from: at, ids: [] };
+      s.overdraft.restrs.forEach((x, k) => odRestr(s, x, `od:${key}:${k}`, at));
+    } else if (s.balance >= 0 && s.odSpell) {
+      for (const id of s.odSpell.ids) { const r = s.restrs.get(id); if (r && !r.endedAt) { r.endedAt = at; r.odEnded = true; } }
+      s.odSpell = null;
+    }
+  }
+
   /* The record is built from the owner's events only. */
   function replay(events) {
     const s = blank();
     for (const e of events) {
+      accrue(s, e.at);
       s._ev = String(e.id); s._n = 0;
       const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
       const set = (x, patch) => Object.assign(x, patch, { at: e.at });
@@ -228,6 +279,13 @@
         case 'restr.purge': {                                         // an ended restriction is deleted for good; the points it moved stay
           const r = s.restrs.get(d.id);
           if (r && restrStatus(r, e.at) === 'ended') { s.restrs.delete(d.id); s.purged.add(str(d.id)); s.hiddenRestr.delete(str(d.id)); }
+          break;
+        }
+        case 'overdraft.set': {
+          const kind = ['percent', 'fixed'].includes(d.kind) ? d.kind : 'none', v = Math.max(0, Math.floor(num(d.value)));
+          s.overdraft = { limit: Math.max(0, Math.floor(num(d.limit))), kind, value: kind === 'percent' ? Math.min(100, v) : kind === 'fixed' ? v : 0,
+            restrs: (Array.isArray(d.restrs) ? d.restrs : []).slice(0, 20).map(x => ({ tplId: str(x.tplId), title: str(x.title), details: det(x.details), noEarn: !!x.noEarn, noBuy: !!x.noBuy })).filter(x => x.title) };
+          odChange(s, e.at, String(e.id));
           break;
         }
         case 'hist.hide': s.hiddenHist.add(str(d.id)); break;    // only hides the line from the owner's list: points are untouched
@@ -314,6 +372,7 @@
         case 'buy.fulfil': if (is(buy, 'approved')) set(buy, { status: 'delivered' }); break;
         case 'adjust': if (num(d.amount)) post(s, e.at, num(d.amount), str(d.reason)); break;
       }
+      odCheck(s, e.at, String(e.id));
     }
     return s;
   }
@@ -378,6 +437,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
+  const api = { odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);

@@ -788,9 +788,9 @@ const acts = {
   /* ----- owner decisions on worker requests ----- */
   reqApprove: id => {
     const r = queued(id);
-    if (r.type === 'buy.agree' && S.buys.get(r.d.buyId).cost > S.balance) return alert('Not enough points.');
+    if (r.type === 'buy.agree' && !ownerOdOk(S.buys.get(r.d.buyId).cost)) return;
     if (r.type === 'buy.request') {
-      if (r.d.cost > S.balance) return alert(`Not enough points: balance ${S.balance}, cost ${r.d.cost}.`);
+      if (!ownerOdOk(+r.d.cost)) return;
       decide(r, true); return emit('buy.approve', { buyId: r.d.buyId });
     }
     if (r.type === 'job.extend' && !(new Date(r.d.due) > new Date())) return alert('The date asked for has already passed. Use Change date.');
@@ -808,7 +808,7 @@ const acts = {
       { name: 'reason', label: 'Message (optional)', type: 'textarea' }
     ], f => {
       const changed = +f.cost !== +r.d.cost;
-      if (!changed && +f.cost > S.balance) { alert('Not enough points.'); return false; }
+      if (!changed && !ownerOdOk(+f.cost)) return false;
       decide(r, true, { d: { title: f.title.trim() } });
       emit(changed ? 'buy.counter' : 'buy.approve', { buyId: r.d.buyId, cost: +f.cost, reason: f.reason });
     }, 'Confirm');
@@ -972,7 +972,7 @@ const acts = {
      pick one. Taking it on is the same step as Start task. Points arrive once the owner has ranked the work. */
   earn: id => {
     if (!rewardsOpen()) return;
-    const r = S.items.get(id), cost = L.price(S, r, today()).points, short = cost - (S.balance - S.reserved);
+    const r = S.items.get(id), cost = L.price(S, r, today()).points, short = cost - odRoom();
     if (short <= 0) { alert('You have enough points for that now.'); return render(); }
     const open = items('task').filter(t => L.taskFree(S, t, new Date())).map(t => ({ t, pts: L.price(S, t, today()).points }));
     if (!open.length) return alert('There are no tasks to take on right now.');
@@ -986,20 +986,20 @@ const acts = {
   buy: id => {
     if (!rewardsOpen()) return;
     if (L.held(S, id, new Date())) { alert('That reward is unavailable for now.'); return render(); }
-    const i = S.items.get(id), cost = L.price(S, i, today()).points;
-    if (confirm(`Ask to buy "${i.title}" for ${pts(cost)}?`)) ask('buy.request', { buyId: uid(), rewardId: id, title: i.title, cost });
+    const i = S.items.get(id), cost = L.price(S, i, today()).points, what = `Ask to buy "${i.title}" for ${pts(cost)}?`;
+    if (cost > freePts() ? workerOdOk(cost, what) : confirm(what)) ask('buy.request', { buyId: uid(), rewardId: id, title: i.title, cost });
   },
   wish: () => rewardsOpen() && form('Request something else', [
     { name: 'title', label: 'What would you like?', required: true },
-    { name: 'cost', label: `Points you offer (${pts(S.balance - S.reserved)} free)`, type: 'number', required: true }
+    { name: 'cost', label: `Points you offer (${pts(S.balance - S.reserved)} free${S.overdraft.limit ? `, plus up to ${pts(S.overdraft.limit)} overdraft` : ''})`, type: 'number', required: true }
   ], f => {
-    if (+f.cost > S.balance - S.reserved) { alert('You do not have that many free points.'); return false; }
+    if (+f.cost > freePts() && !workerOdOk(+f.cost, `Request "${f.title.trim()}" for ${pts(+f.cost)}?`)) return false;
     ask('buy.request', { buyId: uid(), title: f.title.trim(), cost: +f.cost });
   }, 'Request'),
   cancelBuy: id => ask('buy.cancel', { buyId: id }),
   approve: id => {
     const b = S.buys.get(id);
-    if (b.cost > S.balance) return alert(`Not enough points: balance ${S.balance}, cost ${b.cost}.`);
+    if (!ownerOdOk(b.cost)) return;
     emit('buy.approve', { buyId: id });
   },
   declineBuy: id => form('Decline request', [{ name: 'reason', label: 'Reason (optional)', type: 'textarea' }], f => emit('buy.decline', { buyId: id, reason: f.reason }), 'Decline'),
@@ -1010,10 +1010,11 @@ const acts = {
   agree: id => {
     if (!rewardsOpen()) return;
     const b = S.buys.get(id);
-    if (b.cost > S.balance - S.reserved) return alert('You do not have enough free points yet.');
+    if (b.cost > S.balance - S.reserved && !workerOdOk(b.cost, `Accept the new price of ${pts(b.cost)} for "${b.title}"?`)) return;
     ask('buy.agree', { buyId: id });
   },
   reload: () => reloadApp(),
+  overdraft: () => overdraftForm(),
   hardReload: () => location.reload(),
   seenNews: () => { db.news = []; save(); render(); },
   adjust: () => form('Add or deduct points', [
@@ -1097,7 +1098,7 @@ function itemCard(i) {
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Start task', 'take', i.id);
-  else { const short = pr.points - (S.balance - S.reserved); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : btn('Ask to buy', 'buy', i.id); }
+  else { const short = pr.points - odRoom(); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : (pr.points > freePts() ? '<span class="empty od-hint">Takes you into overdraft</span>' : '') + btn('Ask to buy', 'buy', i.id); }
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
   return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + (task ? cycleNote(i, cyc(i)) : '') + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '');
 }
@@ -1194,6 +1195,8 @@ function requestCard(r, n) {
   if (r.type === 'buy.request') value = pts(+d.cost || 0);
   else if (r.type === 'job.log' || r.type === 'item.suggest' || (r.type === 'job.accept' && d.taskId)) value = pts(+d.points || 0);
   if (value && now !== null && now !== +(d.cost ?? d.points)) body += `<p class="offer">Your list says ${pts(now)}. Check before approving.</p>`;
+  if (ok && r.type === 'buy.request') body += odNotice(+d.cost || 0);
+  if (ok && r.type === 'buy.agree' && S.buys.get(d.buyId)) body += odNotice(S.buys.get(d.buyId).cost);
   if (r.type === 'item.suggest') body += p(d.details) + p('How often: ' + (howOften[d.repeat] || 'One-off'));
   if (r.type === 'job.extend') body += p('Wants until ' + when(d.due));
   if (r.type === 'restr.lift') {
@@ -1330,6 +1333,59 @@ function syncWarnings() {
   }
 }
 /* Take a penalty off the worker's points, after a confirming form. */
+/* ----- Overdraft ----- */
+const freePts = () => S.balance - (S.reserved || 0);
+const odRoom = () => freePts() + (S.overdraft ? S.overdraft.limit : 0);   // what the worker may spend, overdraft included
+const odOn = () => { const o = S.overdraft; return !!o && (o.limit > 0 || (o.kind !== 'none' && o.value > 0) || o.restrs.length > 0); };
+const odChargeWords = o => o.kind === 'percent' && o.value ? `${o.value}% of the amount below zero (rounded up)` : o.kind === 'fixed' && o.value ? pts(o.value) : '';
+/* What being below zero means, worked out for a balance of `after`. */
+function odTerms(after) {
+  const o = S.overdraft, c = L.odCharge(o, after), r = o.restrs.map(x => x.title);
+  return [c ? `While below zero, ${odChargeWords(o)} comes off at 8am each day: at ${after} pts that is ${c.text}.` : 'No points come off each day.',
+    r.length ? `These restrictions apply until the balance is back to 0 or more: ${r.join(', ')}.` : ''].filter(Boolean).join(' ');
+}
+/* Owner: may this purchase be approved? Asks first when it would take the balance below zero; refuses past the limit. */
+function ownerOdOk(cost) {
+  const after = S.balance - cost, lim = S.overdraft.limit;
+  if (after >= 0) return true;
+  if (after < -lim) { alert(lim ? `Approving would take ${WRK()} to ${after} pts, past the overdraft limit of \u2212${lim} pts. Turn it down, or amend the price.` : `Not enough points: balance ${S.balance}, cost ${cost}.`); return false; }
+  return confirm(`Approving puts ${WRK()} into overdraft: ${S.balance} \u2192 ${after} pts.\n\n${odTerms(after)}\n\nApprove anyway? Cancel to leave it, then you can turn it down.`);
+}
+/* Worker: may they ask for this, and have they agreed to go below zero? */
+function workerOdOk(cost, what) {
+  const free = freePts(), after = free - cost;
+  if (after >= 0) return true;
+  if (cost > odRoom()) { alert(S.overdraft.limit ? `That is more than your free points (${free}) plus your overdraft (${S.overdraft.limit}).` : 'You do not have that many free points.'); return false; }
+  return confirm(`${what}\n\nThis takes you into overdraft: your free points go from ${free} to ${after}.\n\n${odTerms(after)}\n\n${OWN()} can still turn it down. Send the request?`);
+}
+const odNotice = cost => { const after = S.balance - cost; if (after >= 0) return ''; const past = after < -S.overdraft.limit;
+  return `<p class="late"><b>${past ? 'Past the overdraft limit.' : 'Overdraft.'}</b> Approving takes ${esc(WRK())} from ${S.balance} to ${after} pts${past ? `, below the limit of \u2212${S.overdraft.limit} pts. You can turn it down or amend the price` : ''}. ${esc(odTerms(after))}</p>`; };
+function odSection() {
+  const o = S.overdraft, owner = db.role === 'owner';
+  if (!owner && !odOn()) return '';
+  const now = S.balance < 0 ? (c => `<p class="late"><b>In overdraft now:</b> ${S.balance} pts.${c ? ` Next charge at 8am: ${esc(c.text)}.` : ''}</p>`)(L.odCharge(o, S.balance)) : '';
+  const body = odOn() ? now + p(`Can go down to \u2212${o.limit} pts to buy rewards.`) + p(odChargeWords(o) ? `Each day at 8am while below zero, ${odChargeWords(o)} comes off.` : 'Nothing comes off each day.') +
+      (o.restrs.length ? `<p>While below zero: ${o.restrs.map(x => esc(x.title)).join(', ')}. ${owner ? 'They end' : 'These end'} by themselves when the balance is back to 0 or more.</p>${restrPills({ noEarn: o.restrs.some(x => x.noEarn), noBuy: o.restrs.some(x => x.noBuy) })}` : '')
+    : now + p(`Off: ${esc(WRK())} cannot go below zero to buy rewards.`);
+  return section('Overdraft', [card('Overdraft', odOn() ? '\u2212' + pts(o.limit) : 'Off', body, owner ? btn('Set up overdraft', 'overdraft', '', 'quiet') : '')], '');
+}
+function overdraftForm() {
+  const o = S.overdraft, have = new Set(o.restrs.map(x => x.tplId));
+  form('Overdraft', [
+    { type: 'note', label: `Lets ${WRK()} buy rewards past zero, down to the limit. While the balance is below zero, the daily charge comes off at 8am and the restrictions you tick are active; they end by themselves when it is back to 0 or more. A change to the restrictions applies straight away if the balance is already below zero.` },
+    { name: 'limit', label: 'Overdraft limit in points (0 = no overdraft)', type: 'number', value: o.limit, required: true },
+    { name: 'kind', label: 'Daily charge at 8am while below zero', type: 'select', value: o.kind, options: [['none', 'None'], ['percent', 'A percentage of the amount below zero'], ['fixed', 'A fixed number of points']] },
+    { name: 'value', label: 'Percentage or points for the charge', type: 'number', value: o.value || 0 },
+    { name: 'restrs', label: 'Restrictions while below zero (optional)', type: 'checks', value: restrList().filter(r => have.has(r.id)).map(r => r.id), options: restrList().map(r => [r.id, restrLabel(r)]) }
+  ], f => {
+    const lim = Number(f.limit), v = Number(f.value || 0);
+    if (!Number.isInteger(lim) || lim < 0) { alert('Enter the limit as a whole number of points, 0 or more.'); return false; }
+    if (f.kind === 'percent' && !(Number.isInteger(v) && v >= 1 && v <= 100)) { alert('Enter the percentage as a whole number from 1 to 100.'); return false; }
+    if (f.kind === 'fixed' && !(Number.isInteger(v) && v >= 1)) { alert('Enter the daily charge as a whole number of points, 1 or more.'); return false; }
+    const chosen = restrList().filter(r => f.restrs.includes(r.id));
+    emit('overdraft.set', { limit: lim, kind: f.kind, value: f.kind === 'none' ? 0 : v, restrs: chosen.map(r => ({ tplId: r.id, title: r.title, details: r.details, noEarn: !!r.noEarn, noBuy: !!r.noBuy })) });
+  });
+}
 /* A penalty that also gives mandatory tasks: the tasks go to the worker, and any restrictions it applies last until the owner confirms the tasks are done. */
 function applyTaskPenalty(x, rule, tasks) {
   const tpls = fineRestrs(x);
@@ -1439,7 +1495,7 @@ let showHiddenRestr = false;
 /* Owner only. An ended restriction can be hidden from the history (eye) or deleted for good (trash can). */
 function restrHistoryCard(r, hidden) {
   const end = r.endedAt && new Date(r.endedAt) < new Date(r.end || 8.64e15) ? r.endedAt : r.end;
-  return `<article class="${hidden ? 'hid' : ''}"><div class="row"><h3>${esc(r.title)}</h3><span class="pts">${eyeBtn(r.id, hidden, 'restr')}${trashBtn(r.id, 'restr')}</span></div>${restrPills(r)}${p(r.details)}${restrNote(r)}<small>${r.lifted ? 'Lifted early' : r.taskDone ? 'Ended: the task was confirmed done' : 'Ended'} · ${when(end)}${hidden ? ' · hidden' : ''}</small></article>`;
+  return `<article class="${hidden ? 'hid' : ''}"><div class="row"><h3>${esc(r.title)}</h3><span class="pts">${eyeBtn(r.id, hidden, 'restr')}${trashBtn(r.id, 'restr')}</span></div>${restrPills(r)}${p(r.details)}${restrNote(r)}<small>${r.lifted ? 'Lifted early' : r.taskDone ? 'Ended: the task was confirmed done' : r.odEnded ? 'Ended: the balance was back to 0 or more' : 'Ended'} · ${when(end)}${hidden ? ' · hidden' : ''}</small></article>`;
 }
 function restrHistory() {
   const all = restrs('ended').reverse(), hid = S.hiddenRestr, count = all.filter(r => hid.has(r.id)).length;
@@ -1482,30 +1538,32 @@ const left = until => {
   return L.fmtDuration(s >= 86400 ? s - s % 60 : s) || '0s';   // seconds only matter in the last day
 };
 const localInput = iso => { if (!iso) return ''; const d = new Date(iso), z = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+/* A restriction that is on because the balance is below zero, and ends by itself when it is back to 0 or more. */
+const odNote = r => r.overdraft ? `<p class="late"><b>Overdraft.</b> ${db.role === 'owner' ? `Active because ${esc(WRK())}'s balance is below zero.` : 'Active because your balance is below zero.'} It ends by itself when the balance is back to 0 or more.</p>` : '';
 const restrNote = r => r.note ? `<p class="pre remark"><b>${db.role === 'owner' ? `Your comment to ${esc(WRK())}` : `Comment from ${esc(OWN())}`}:</b> ${esc(r.note)}</p>` : '';
-const remaining = r => (r.untilJobs && r.untilJobs.length && !r.end) ? (t => `<p class="due">No end time: it stays active until ${db.role === 'owner' ? 'you confirm' : esc(OWN()) + ' confirms'} ${t.length ? 'this as done: ' + esc(t.join(', ')) : 'the task as done'}.</p>`)(r.untilJobs.map(id => S.jobs.get(id)).filter(j => j && j.status !== 'done').map(j => j.title)) : r.end ? `<p class="due"><b class="count" data-until="${esc(r.end)}">${left(r.end)}</b> left (until ${esc(when(r.end))})</p>` : '<p class="due">No end time: it lasts until ' + OWN() + ' lifts it.</p>';
+const remaining = r => r.overdraft && !r.end ? '' : (r.untilJobs && r.untilJobs.length && !r.end) ? (t => `<p class="due">No end time: it stays active until ${db.role === 'owner' ? 'you confirm' : esc(OWN()) + ' confirms'} ${t.length ? 'this as done: ' + esc(t.join(', ')) : 'the task as done'}.</p>`)(r.untilJobs.map(id => S.jobs.get(id)).filter(j => j && j.status !== 'done').map(j => j.title)) : r.end ? `<p class="due"><b class="count" data-until="${esc(r.end)}">${left(r.end)}</b> left (until ${esc(when(r.end))})</p>` : '<p class="due">No end time: it lasts until ' + OWN() + ' lifts it.</p>';
 /* Red pills for what a restriction also stops: earning points, buying rewards. */
 const restrPills = r => (r.noEarn || r.noBuy) ? `<p class="pills">${r.noEarn ? '<span class="pill-red">No points earned</span>' : ''}${r.noBuy ? '<span class="pill-red">No rewards</span>' : ''}</p>` : '';
 function restrCard(r) {
   const owner = db.role === 'owner', st = L.restrStatus(r, new Date());
-  let body = restrPills(r) + p(r.details) + restrNote(r), a = '', cls = '', badge = '';
+  let body = restrPills(r) + odNote(r) + p(r.details) + restrNote(r), a = '', cls = '', badge = '';
   if (st === 'active') {
     body += remaining(r) + `<small>Started ${when(r.start)}</small>`;
-    if (owner) a = btn('Edit', 'editRestr', r.id, 'quiet') + btn('End now', 'endRestr', r.id);
+    if (owner) a = (r.overdraft ? '' : btn('Edit', 'editRestr', r.id, 'quiet')) + btn('End now', 'endRestr', r.id);
     else {
       cls = 'mandatory';
       body = '<span class="tag">RESTRICTION</span>' + body;
       if (r.waiting && r.lift) body += p(`You have asked ${OWN()} to lift this early (${r.lift.points ? pts(r.lift.points) : `offering: ${r.lift.alt}`}). Waiting for ${OWN()}.`);
       else {
         if (r.denied) body += `<p class="late">${OWN()} turned down your request to lift this early${r.denied.reason ? ': ' + esc(r.denied.reason) : '.'}</p>`;
-        a = btn('Ask to lift early', 'liftAsk', r.id, 'quiet');
+        a = r.overdraft ? '' : btn('Ask to lift early', 'liftAsk', r.id, 'quiet');
       }
     }
   } else if (st === 'upcoming') {
     body += `<p class="due">Starts ${esc(when(r.start))}${r.end ? `, ends ${esc(when(r.end))}` : ', no end time'}.</p><small>Only you can see this until it starts.</small>`;
     a = btn('Edit', 'editRestr', r.id, 'quiet') + btn('Cancel it', 'endRestr', r.id, 'quiet');
     badge = 'Scheduled';
-  } else body += `<small>${r.lifted ? 'Lifted early' : r.taskDone ? 'Ended: the task was confirmed done' : 'Ended'} · ${when(r.endedAt && new Date(r.endedAt) < new Date(r.end || 8.64e15) ? r.endedAt : r.end)}</small>`;
+  } else body += `<small>${r.lifted ? 'Lifted early' : r.taskDone ? 'Ended: the task was confirmed done' : r.odEnded ? 'Ended: the balance was back to 0 or more' : 'Ended'} · ${when(r.endedAt && new Date(r.endedAt) < new Date(r.end || 8.64e15) ? r.endedAt : r.end)}</small>`;
   return card(r.title, badge, body, a, cls);
 }
 function restrictionsScreen() {
@@ -1719,6 +1777,11 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 78, title: 'Overdraft', items: [
+    ['new', 'owner', 'Overdraft, on the Points tab: let ' + WRK() + ' buy rewards past zero, down to a limit you set. While the balance is below zero, a daily charge comes off at 8am (a fixed number of points, or a percentage of the amount below zero, rounded up), and the restrictions you choose are active. They end by themselves when the balance is back to 0 or more.'],
+    ['new', 'owner', 'A purchase that would take the balance below zero is flagged in the Inbox with the new balance, the daily charge and the restrictions, and approving it asks you first. One past the limit cannot be approved: turn it down or amend the price.'],
+    ['new', 'both', 'A red Overdraft pill shows by the points at the top while the balance is below zero. Restrictions that are on because of it say so on their card.'],
+    ['new', 'worker', 'When ' + OWN() + ' allows an overdraft, you can ask for a reward that takes you below zero. Before it is sent you are told your new balance, the daily charge and any restrictions that will apply. The terms are on the Points tab.']] },
   { v: 77, title: 'Skipped tasks, restriction pills and penalty tasks', items: [
     ['new', 'both', 'A repeating task can be skipped for the current period. It is not needed that period, so it does not go overdue, and it is needed again from the next one. ' + OWN() + ' can change their mind with Required again.'],
     ['new', 'owner', 'Skip is on a still-to-do or overdue task, in the Inbox and on the Tasks tab. Skipped tasks are listed in the Inbox with Required again. Doing a task again (Do this again) also cancels its skip.'],
@@ -1852,7 +1915,7 @@ const screens = {
     Rules: rulebook,
     Penalties: penaltiesScreen,
     Restrictions: restrictionsScreen,
-    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + section('History', history(), 'No points yet.'),
+    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + odSection() + section('History', history(), 'No points yet.'),
     Settings: syncScreen
   },
   worker: {
@@ -1861,7 +1924,7 @@ const screens = {
     Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + taskFilterBar() + grouped('Available tasks', taskList(), itemCard, taskEmpty('No tasks yet.'), 'tasks'),
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (rewardsOff() ? banner(rewardsOff().text) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
-    Points: () => section('History', history(), 'No points yet.'),
+    Points: () => odSection() + section('History', history(), 'No points yet.'),
     Settings: syncScreen
   }
 };
@@ -1911,7 +1974,7 @@ function render() {
   }
   const views = screens[db.role];
   if (!views[tab]) tab = views[db.role === 'worker' ? 'To do' : 'Inbox'] ? (db.role === 'worker' ? 'To do' : 'Inbox') : Object.keys(views)[0];   // the worker opens on To do, the owner on the Inbox
-  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${loadChip()}${saveChip()}${dueChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
+  $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `${S.ownerName} · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><div class="balrow"><h1>${S.balance}</h1>${S.balance < 0 ? '<span class="od-pill" role="status">Overdraft</span>' : ''}</div></div><div class="mid">${TYPE() ? `<span class="type-pill" title="Type">${esc(TYPE())}</span>` : ''}</div><div class="hr"><div class="chips">${loadChip()}${saveChip()}${dueChip()}${restrChip()}</div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}</div>`;
   const live = restrs('active').length;
   $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + views[tab]();
   filterRules();
