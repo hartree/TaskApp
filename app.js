@@ -1296,8 +1296,81 @@ function syncScreen() {
   <h2>Icon badge</h2><p>Shows on the app icon how many tasks are in progress, plus reward timers that are running (a task with a timer counts once). It needs the app on your Home Screen, iOS 16.4 or later, and permission for notifications. It updates while the app is open and keeps its last number after you close it: a web app cannot update it, or sound an alert, while it is closed.</p>
   <button type="button" role="switch" aria-checked="${badgePref()}" class="switch" data-act="badge" data-id=""><span>Icon badge</span><b>${badgePref() ? 'On' : 'Off'}</b></button>
   <h2>App version</h2><p>${appVersion ? `Version ${appVersion}. ` : ''}Checks for a newer version and restarts the app. Your data is kept.</p><div class="stack">${btn('Reload app', 'reload', '', 'quiet')}</div>
+  ${whatsNew()}
   <h2>This phone</h2><p>${db.role === 'owner' ? 'Your record is on this device and in the owner file. Keep a copy of that file somewhere else now and then.' : OWN() + ' holds the master record. Nothing you ask for counts until they approve it.'}</p><div class="stack">${currentPin() ? btn('Lock now', 'lock', '', 'quiet') : ''}${btn('Erase this phone', 'reset', '', 'danger')}</div>`;
 }
+/* ---------- What's new (Sync screen) ----------
+   Newest first. Each entry says who it is for: 'both', 'owner' or 'worker'. An entry about something only the owner can see
+   (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
+   Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
+const NOTES = () => [
+  { v: 49, title: "What's new", items: [
+    ['new', 'both', 'This list on the Sync screen summarises each release. The latest is marked New until you tap a release.']] },
+  { v: 48, title: 'Starting, progress and ranking', items: [
+    ['new', 'owner', `Taking on a task no longer waits for you. Your phone records it when it imports ${WRK()}'s changes, always at your own price. Only finishing and giving up need approval.`],
+    ['new', 'worker', `Taking on a task starts it straight away. Only finishing and giving up need ${OWN()}'s approval.`],
+    ['new', 'worker', 'Update progress on a task in progress: say how far along you are and add a comment. It shows as a bar on the task card.'],
+    ['new', 'owner', `${WRK()} can update progress on a task in progress with a comment. You see a bar and the latest comments on the task card, with nothing to approve.`],
+    ['new', 'owner', 'Approving a give-up can deduct points, apply a saved or one-off restriction, or both.'],
+    ['change', 'both', 'Grading is now called ranking.']] },
+  { v: 47, title: 'Names everywhere', items: [
+    ['change', 'both', `The names ${OWN()} chose are now used on both phones wherever a person is meant: headings, messages and buttons.`]] },
+  { v: 46, title: 'Restrictions history and file buttons', items: [
+    ['new', 'owner', 'The restrictions history lists every ended restriction. Hide one with the closed eye, or delete it for good with the bin. Points never change.'],
+    ['fix', 'both', 'Import buttons could do nothing on iPhone if the screen redrew while the file chooser was open. Fixed.']] },
+  { v: 0, title: 'Sync and sign-in', items: [
+    ['new', 'both', 'Automatic sync through your own server while the app is open. Everything is encrypted before it leaves the phone.'],
+    ['new', 'both', 'Sign-in lasts 3 days and renews itself each day. A phone that has been away reconnects with a new one-hour code (Sync > Reconnect).'],
+    ['new', 'owner', 'A second owner phone can be added from the owner file. Use one at a time, and update it before you start.'],
+    ['new', 'worker', `Any number of phones. Reconcile with ${OWN()} replaces this phone's data with the latest, whenever you need it.`],
+    ['new', 'both', 'Reload app switches to a new version in one tap, and says when one is ready.'],
+    ['change', 'both', 'The Sync buttons are named in matching pairs on both phones.'],
+    ['fix', 'owner', 'Saving a backup file by hand no longer hides changes the server has not received yet.']] },
+  { v: 0, title: 'Alerts and sounds', items: [
+    ['new', 'both', 'Optional start and finish tones for timers and restrictions, set separately on each phone.'],
+    ['new', 'both', 'An icon badge counts tasks in progress and running timers.'],
+    ['new', 'both', 'Alerts when the app is closed, sent through your own server. The text never names a task.']] },
+  { v: 0, title: 'Tasks and rewards', items: [
+    ['new', 'both', 'Ad hoc tasks can be done any number of times, and each time is ranked on its own.'],
+    ['new', 'owner', 'One-off tasks with details and an optional deadline, sent without saving them.'],
+    ['new', 'both', `Deadlines, and mandatory tasks shown in red. After the deadline a task needs an extension or to be marked failed, and ${OWN()} decides.`],
+    ['new', 'both', `Tasks and rewards can have a duration with a countdown, started by ${WRK()} or at a fixed time of day.`],
+    ['new', 'both', 'Groups and search on the task and reward lists.'],
+    ['new', 'worker', 'Suggestions for the list can say how often a task repeats.'],
+    ['new', 'owner', 'A reward can be paused until a date and time, then comes back by itself.'],
+    ['change', 'both', `Approving a purchase completes it, and ${WRK()} is told the next time they update.`]] },
+  { v: 0, title: 'Rules and restrictions', items: [
+    ['new', 'both', 'The Rulebook: themes with rules and requirements, searchable. A rule can warn how many points breaking it costs.'],
+    ['new', 'both', 'Restrictions take no points, show the time left, and can be lifted early by offering points or something else.'],
+    ['new', 'both', 'Penalty mode locks the rewards until a set time, with a red banner.'],
+    ['new', 'owner', 'Penalties and bonuses are private lists. Missed deadlines raise a penalty only you see until you confirm it.'],
+    ['new', 'owner', 'Restrictions can be scheduled for later, and stay hidden until they start.']] },
+  { v: 0, title: 'Everyday use', items: [
+    ['new', 'owner', 'Hide lines in the points history with the closed eye. Points never change, and Show hidden brings them back.'],
+    ['new', 'owner', 'Choose both names and colours, and change any PIN, passphrase or recovery code.'],
+    ['new', 'both', 'PIN boxes show the number keypad, and the app stays unlocked until it has been idle for 5 minutes.']] }
+];
+const noteKinds = { new: 'New', fix: 'Fix', change: 'Changed' };
+const openNotes = new Set();
+const seenRelease = () => { try { return +localStorage.getItem('task-track-seen') || 0; } catch (e) { return 0; } };
+function whatsNew() {
+  const mine = NOTES().map(n => ({ ...n, items: n.items.filter(i => i[1] === 'both' || i[1] === db.role) })).filter(n => n.items.length);
+  const latest = Math.max(0, ...mine.map(n => n.v)), fresh = latest > seenRelease();
+  return `<h2>What's new</h2>` + mine.map((n, i) => {
+    const key = String(n.v || n.title), open = openNotes.has(key) || (i === 0 && !openNotes.has('closed:' + key));
+    return `<details class="notes" data-rel="${esc(key)}" ${open ? 'open' : ''}><summary>${n.v ? `Version ${n.v} \u00b7 ` : ''}${esc(n.title)}${i === 0 && fresh ? ' <b class="chip new">New</b>' : ''}</summary><ul>${n.items.map(x => `<li><b class="chip ${x[0]}">${noteKinds[x[0]]}</b> ${esc(x[2])}</li>`).join('')}</ul></details>`;
+  }).join('');
+}
+// remember what is open across redraws (the Sync screen redraws often)
+document.addEventListener('toggle', e => {
+  const d = e.target; if (!d.classList || !d.classList.contains('notes')) return;
+  const key = d.dataset.rel; if (d.open) { openNotes.add(key); openNotes.delete('closed:' + key); } else { openNotes.delete(key); openNotes.add('closed:' + key); }
+}, true);
+// tapping a release heading counts as having looked: the New marker goes until a newer release arrives
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('details.notes > summary')) return;
+  try { const v = Math.max(0, ...NOTES().map(n => n.v)); if (v > seenRelease()) localStorage.setItem('task-track-seen', String(v)); } catch (x) { /* storage may be blocked */ }
+}, true);
 const screens = {
   owner: {
     Inbox: () => ((t => (t.length ? section('Timers', t.map(x => (S.jobs.has(x.id) ? jobCard(x) : buyCard(x))), '') : ''))([...S.jobs.values(), ...S.buys.values()].filter(x => ['running', 'scheduled'].includes(L.timerStatus(x, new Date()))))) + (penaltiesDue().length ? section('Missed deadlines', penaltiesDue().map(penaltyCard), '') : '') + section('Waiting for your approval', db.queue.map(requestCard), 'No requests.') + section('To rank', jobs('submitted').map(jobCard), 'Nothing to rank.') + section('Purchases', buys('pending').map(buyCard), 'None.') + section('Waiting on ' + WRK(), [...jobs('offered', 'accepted', 'redo').map(jobCard), ...buys('countered').map(buyCard)], 'None.') + section('Closed', [...jobs('done', 'failed', 'rejected', 'declined', 'dropped', 'withdrawn').slice(0, 15).map(jobCard), ...buys('approved', 'delivered', 'declined', 'cancelled').slice(0, 10).map(buyCard)], 'Nothing yet.'),

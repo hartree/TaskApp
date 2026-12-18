@@ -67,6 +67,10 @@ Late work without a deduction is only flagged. There are no notifications, so se
 ## Penalties (owner only)
 The Penalties tab holds your common penalties. Apply one, add an optional note, and the points are deducted at once (the balance can go below zero). The list is left out of the files sent to the worker; they see only the deductions you apply, after your next update. To undo one, add the points back from the Points tab.
 
+## What's new
+
+The Sync screen ends with a **What's new** list: one block per release, newest first, with older changes grouped by topic. The latest release is open and marked **New** until you tap a release. Each phone shows only what is relevant to it: notes about owner-only features are never shown on the worker's phone.
+
 ## Progress, starting and giving up tasks
 
 - **Starting:** when the worker takes on a task you do not need to approve it. Your phone records it when it imports their file. The points are always the price on your own list (including any special offer), whatever the worker's file says.
