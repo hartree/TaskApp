@@ -212,7 +212,7 @@ A floppy-disk icon sits at the top of every screen, to the left of the restricti
 
 ## Telling about a broken rule
 - Each rule in the worker's Rulebook has a **Tell [owner] I broke this** button. The worker says how it was broken, and it goes to the owner's Inbox as **Broke a rule**. Nothing changes until the owner decides, and the worker sees the rule marked as told.
-- The owner taps **Choose what applies**. The form shows what the worker wrote and is pre-filled from the penalty linked to the rule (its points, restrictions and tasks). Change the points, add a **Reduction for owning up** (a whole percentage, taken off the points; halves round up), choose or write a restriction, and add a comment. Examples: 10 points less 25% is 7.5, which rounds to 8; 10 points less 100% is 0.
+- The owner taps **Choose what applies**. The form shows what the worker wrote and is freeform: points, any saved restrictions (tick boxes), a one-off restriction and any tasks. Saved penalties are tick boxes at the top that fill these in (the rule's linked penalty is ticked to start with; ticking several adds them up); anything can be changed before applying. One length box covers all the restrictions (blank keeps each one's saved length). Change the points, add a **Reduction for owning up** (a whole percentage, taken off the points; halves round up), choose or write a restriction, and add a comment. Examples: 10 points less 25% is 7.5, which rounds to 8; 10 points less 100% is 0.
 - **No penalty** approves it with nothing applied. **Turn down** dismisses it, with an optional reason the worker sees.
 - The worker's history line shows the working, for example "Broke rule: Wash up (told Sam themselves: 10 pts less 25% = 8 pts)", and any restriction starts as usual.
 

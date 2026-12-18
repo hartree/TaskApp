@@ -835,39 +835,40 @@ const acts = {
     const j = log ? { title: r.d.taskId ? S.items.get(r.d.taskId).title : r.d.title, points: r.d.points, fixedTitle: !!r.d.taskId } : S.jobs.get(r.d.jobId);
     gradeForm(j, (f, title) => { decide(r, true, log && title ? { d: { title } } : {}); emit('job.grade', { jobId: r.d.jobId, ...f }); }, log && !j.fixedTitle);
   },
+  /* A broken rule: the owner builds the penalty freely, from points, any saved restrictions, a one-off restriction and any tasks.
+     Saved penalties are shortcuts that tick the matching boxes; everything can still be changed before applying. */
   reqBreak: id => {
     const tasksOf = f => (f.taskIds || []).map(t => S.items.get(t)).filter(t => t && !t.archived);
-    const r = queued(id), rule = S.rules.get(r.d.ruleId), fine = ruleFine(rule), saved = [...S.restrList.values()].filter(x => !x.deleted), extra = fine ? fineRestrs(fine).filter(t => t.id !== fine.restrId) : [];
-    form(`Rule broken: ${r.d.title}`, [
-      { type: 'note', label: `${WRK()} says: ${r.d.details}${fine ? `\n\nPre-filled from the penalty linked to this rule (${fine.title}).` : ''}\n\nOwning up can earn a reduction. Choose points, a restriction, or both.`, pre: true },
+    const r = queued(id), rule = S.rules.get(r.d.ruleId), fine = ruleFine(rule), saved = restrList(), all = fines();
+    const el = form(`Rule broken: ${r.d.title}`, [
+      { type: 'note', label: `${WRK()} says: ${r.d.details}${fine ? `\n\nPre-filled from the penalty linked to this rule (${fine.title}).` : ''}\n\nTick any mix of points, restrictions and tasks. Owning up can earn a reduction on the points.`, pre: true },
+      ...(all.length ? [{ name: 'fines', label: 'Fill in from saved penalties (optional: ticking one fills in the boxes below, which you can still change)', type: 'checks', value: fine ? [fine.id] : [], options: all.map(f => [f.id, `${f.title} (${fineWhat(f)})`]) }] : []),
       { name: 'points', label: 'Points to deduct (0 for none)', type: 'number', value: fine ? fine.points : 0 },
       { name: 'discount', label: 'Reduction for owning up (%, 0 for none)', type: 'number', value: 0 },
-      { name: 'restrId', label: 'Restriction to apply', type: 'select', value: fine && fine.restrId ? fine.restrId : '', options: [['', 'None'], ...saved.map(x => [x.id, restrLabel(x)]), ['new', 'A one-off restriction (fill in below)']] },
-      ...(extra.length ? [{ name: 'more', label: 'Also applies (from the linked penalty)', type: 'checks', value: extra.map(t => t.id), options: extra.map(t => [t.id, restrLabel(t)]) }] : []),
-      { name: 'title', label: 'One-off restriction name' },
+      { name: 'restrs', label: 'Restrictions to apply (tick any)', type: 'checks', value: fine ? fineRestrs(fine).map(t => t.id) : [], options: saved.map(x => [x.id, restrLabel(x)]) },
+      { name: 'title', label: 'One-off restriction as well (optional): name' },
       { name: 'details', label: 'What ' + WRK() + ' must do or not do (one-off)', type: 'textarea' },
-      { name: 'duration', label: 'Restriction lasts (e.g. 2d 6h; blank = its saved length, 0 = until you lift it)', type: 'text' },
+      { name: 'duration', label: 'Restrictions last (e.g. 2d 6h; blank = each one\u2019s saved length, 0 = until you lift them)', type: 'text' },
       ...flagPair(),
-      { name: 'tasks', label: 'Mandatory tasks to give as well (optional)', type: 'checks', value: fine ? tasksOf(fine).map(t => t.id) : [], options: items('task').map(t => [t.id, t.title]) },
+      { name: 'tasks', label: 'Mandatory tasks to give (tick any)', type: 'checks', value: fine ? tasksOf(fine).map(t => t.id) : [], options: items('task').map(t => [t.id, t.title]) },
       { name: 'tdue', label: 'Deadline for those tasks (optional)', type: 'datetime-local' },
       { name: 'tearn', label: 'Points ' + WRK() + ' earns for those tasks', type: 'select', value: 'none', options: [['none', 'None: part of the penalty'], ['normal', 'The usual points']] },
       { name: 'tied', label: 'Restrictions last until you confirm those tasks are done', type: 'select', value: 'yes', options: [['yes', 'Yes (if any tasks are given)'], ['no', 'No, use the lengths above']] },
       { name: 'note', label: 'Comment for ' + WRK() + ' (optional)', type: 'textarea' }
     ], (f, el, close) => {
-      const n = Number(f.points || 0), pc = Number(f.discount || 0), pick = f.restrId || '', note = f.note.trim();
+      const n = Number(f.points || 0), pc = Number(f.discount || 0), note = f.note.trim(), title = f.title.trim();
       const given = f.tasks.map(id => S.items.get(id)).filter(t => t && !t.archived), jobIds = given.map(() => uid()), tied = given.length > 0 && f.tied === 'yes';
-      if (given.length && !dueOk(f.tdue)) return false;
+      const tpls = f.restrs.map(id => S.restrList.get(id)).filter(t => t && !t.deleted);
       if (!Number.isInteger(n) || n < 0) { alert('Enter a whole number of points, 0 or more.'); return false; }
       if (!Number.isInteger(pc) || pc < 0 || pc > 100) { alert('Enter the reduction as a whole percentage from 0 to 100.'); return false; }
-      let tpl = null, title = '', details = '';
-      if (pick === 'new') { title = f.title.trim(); details = f.details.trim(); if (!title) { alert('Enter a name for the one-off restriction.'); return false; } }
-      else if (pick) { tpl = S.restrList.get(pick); if (!tpl || tpl.deleted) { alert('That restriction has been deleted. Choose another.'); return false; } title = tpl.title; details = tpl.details; }
-      const secs = f.duration.trim() === '' ? (tpl && tpl.secs) || 0 : L.parseDuration(f.duration);
-      if (secs === null) { alert(DUR_HELP); return false; }
+      if (!title && f.details.trim()) { alert('Enter a name for the one-off restriction, or clear its details.'); return false; }
+      if (given.length && !dueOk(f.tdue)) return false;
+      const secs = f.duration.trim() === '' ? null : L.parseDuration(f.duration);
+      if (f.duration.trim() !== '' && secs === null) { alert(DUR_HELP); return false; }
       const take = Math.round(n * (100 - pc) / 100);   // the reduction comes off the points only; halves round up
-      const s0 = new Date(), list = [];
-      for (const t of (f.more || []).map(id => S.restrList.get(id)).filter(t => t && !t.deleted)) list.push({ title: t.title, details: t.details, note, start: s0, end: t.secs > 0 ? new Date(+s0 + t.secs * 1000) : '', oneOff: false, noEarn: flagOf(f.noEarn, t.noEarn), noBuy: flagOf(f.noBuy, t.noBuy) });
-      if (pick) list.push({ title, details, note, start: s0, end: secs > 0 ? new Date(+s0 + secs * 1000) : '', oneOff: pick === 'new', noEarn: flagOf(f.noEarn, tpl && tpl.noEarn), noBuy: flagOf(f.noBuy, tpl && tpl.noBuy) });
+      const s0 = new Date(), endOf = t => { const v = secs === null ? (t ? t.secs || 0 : 0) : secs; return v > 0 ? new Date(+s0 + v * 1000) : ''; };
+      const list = tpls.map(t => ({ title: t.title, details: t.details, note, start: s0, end: endOf(t), oneOff: false, noEarn: flagOf(f.noEarn, t.noEarn), noBuy: flagOf(f.noBuy, t.noBuy) }));
+      if (title) list.push({ title, details: f.details.trim(), note, start: s0, end: endOf(null), oneOff: true, noEarn: flagOf(f.noEarn, false), noBuy: flagOf(f.noBuy, false) });
       if (tied) for (const x of list) { x.end = ''; x.untilJobs = jobIds; }   // the restrictions wait for the tasks
       placeRestrictions(list, close, () => {
         decide(r, true);
@@ -875,6 +876,16 @@ const acts = {
         given.forEach((t, k) => emit('job.offer', { jobId: jobIds[k], title: t.title, points: f.tearn === 'normal' ? L.price(S, t, today()).points : 0, period: 'once', note: [`Given because a rule was broken: ${r.d.title}.`, t.details, note].filter(Boolean).join('\n\n'), due: f.tdue, mandatory: true, penalty: 0 }));
       });
     }, 'Apply');
+    // the shortcuts: the ticked saved penalties fill in the points, restrictions and tasks
+    const pick = el && el.querySelectorAll('[name=fines]');
+    if (pick && pick.length) el.addEventListener('change', ev => {
+      if (ev.target.name !== 'fines') return;
+      const on = [...pick].filter(x => x.checked).map(x => S.fines.get(x.value)).filter(Boolean);
+      el.querySelector('[name=points]').value = on.reduce((a, x) => a + (x.points || 0), 0);
+      const rs = new Set(on.flatMap(x => fineRestrs(x).map(t => t.id))), ts = new Set(on.flatMap(x => tasksOf(x).map(t => t.id)));
+      el.querySelectorAll('[name=restrs]').forEach(x => { x.checked = rs.has(x.value); });
+      el.querySelectorAll('[name=tasks]').forEach(x => { x.checked = ts.has(x.value); });
+    });
   },
   reqDrop: id => {
     const r = queued(id), j = S.jobs.get(r.d.jobId), saved = [...S.restrList.values()].filter(x => !x.deleted);
@@ -1818,6 +1829,8 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 81, title: 'Broken rules: choose freely', items: [
+    ['change', 'owner', 'Choose what applies, for a broken rule, is now freeform: tick any of your saved restrictions and any tasks, set the points, and add a one-off restriction if you like. Your saved penalties appear as tick boxes at the top: ticking one fills in its points, restrictions and tasks (the linked one is ticked to start with), and everything can still be changed before you apply it. One length box covers all the restrictions; blank keeps each one\u2019s saved length.']] },
   { v: 80, title: 'Penalties in any combination', items: [
     ['change', 'owner', 'A penalty can now do any mix of three things: deduct points, apply restrictions and give mandatory tasks. The either/or choice has gone; set the points to 0 for none, and tick any restrictions and tasks. Applying it, from the Penalties tab, the Missed button or a broken rule, does all of them together.'],
     ['change', 'worker', 'A rule can now warn that breaking it costs points and that a restriction may apply, both at once.']] },
