@@ -1247,7 +1247,7 @@ function render() {
   if (!views[tab]) tab = Object.keys(views)[0];
   $('header').innerHTML = `<div><small>${esc(db.role === 'owner' ? `Owner · ${S.workerName}'s points` : `${S.workerName}'s points`)}</small><h1>${S.balance}</h1></div>${S.reserved ? `<small>${S.reserved} awaiting approval</small>` : ''}`;
   const live = restrs('active').length;
-  $('main').innerHTML = (db.role === 'worker' && live && tab !== 'Restrictions' ? banner(`${live} restriction${live === 1 ? '' : 's'} active. See the Restrictions tab.`) : '') + views[tab]();
+  $('main').innerHTML = (typeof signedOutBanner === 'function' ? signedOutBanner() : '') + (db.role === 'worker' && live && tab !== 'Restrictions' ? banner(`${live} restriction${live === 1 ? '' : 's'} active. See the Restrictions tab.`) : '') + views[tab]();
   filterRules();
   const n = unsent();
   const must = jobs(...OPEN).filter(j => j.mandatory).length;

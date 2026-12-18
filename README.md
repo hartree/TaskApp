@@ -136,4 +136,5 @@ Upload the new files over the old ones. Then tap **Sync** > **Reload app** on ea
 ## Sync by server (optional)
 - If you run the Task Track server, both phones sync by themselves while the app is open: **Sync** > **Connect to server**. The owner's changes are saved automatically and the worker's requests are sent automatically. The server stores only encrypted files.
 - Your old files still work as backups and for moving data: connect a phone that already has your data and it sends it to the server. After restoring a file, tap **Replace server data with this phone** if the server offers it.
-- Use **Invite a device** to add the worker's phone or another phone of yours, and **Devices** to remove one. The file swapping above keeps working as a backup.
+- Use **Invite a device** to add the worker's phone or another phone of yours, and **Devices** to remove one. A code works once, for 1 hour. The file swapping above keeps working as a backup.
+- A phone signs itself in again every day while you use the app. If a phone isn't opened for 3 days, its sign-in runs out: a red notice appears and syncing pauses, but nothing on the phone is lost. Tap **Reconnect** on Sync and enter a new code. For the worker, you make the code (Sync > **Invite a device**). For your own phone, make it on the server with `python3 task_track_server.py invite --role owner`.

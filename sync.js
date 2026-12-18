@@ -13,9 +13,46 @@ const cleanUrl = u => {
   if (!/^https:\/\/[^\s/]+/.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(u)) return '';
   return u;
 };
+/* Sign-in: the server's token for this phone lasts 3 days. Once it is a day old the app swaps it for a new one
+   (/api/token). The server keeps the old one working until the new one is first used, so a lost reply is harmless.
+   A phone that stays closed for more than 3 days is signed out, and needs a new invite code (Reconnect). */
+const TOKEN_REFRESH_MS = 24 * 3600e3;
+let refreshing = null, refreshTried = 0;
+const tokenStale = () => !!srvState && !srvState.signedOut && !!srvState.token && Date.now() - (srvState.got || 0) >= TOKEN_REFRESH_MS;
+async function refreshToken() {
+  if (refreshing) return refreshing;
+  const mine = srvState; refreshTried = Date.now();
+  refreshing = (async () => {
+    try {
+      const res = await fetch(mine.url + '/api/token', { method: 'POST', cache: 'no-store', headers: { Authorization: 'Bearer ' + mine.token } });
+      let data = null; try { data = await res.json(); } catch (e) { data = null; }
+      if (srvState !== mine) return;
+      if (res.status === 200 && data && data.token) { mine.token = data.token; mine.got = Date.now(); mine.expires = data.expires; srvKeep(); }
+      else if (res.status === 401) markSignedOut(data);
+    } catch (e) { /* offline: the current token still works, so try again later */ }
+    finally { refreshing = null; }
+  })();
+  return refreshing;
+}
+function markSignedOut(data) {
+  if (!srvState || srvState.signedOut) return;
+  srvState.signedOut = data && data.code === 'expired' ? 'expired' : 'removed'; srvKeep();
+  net.problem = signedOutText(); if (typeof render === 'function') render();
+}
+const signedOutText = () => srvState && srvState.signedOut === 'expired'
+  ? 'This phone was not opened for 3 days, so its sign-in ran out. Your data is safe. Tap Reconnect and enter a new code.'
+  : 'This phone was removed from the server, or the server was reset. Tap Reconnect and enter a new code, or Disconnect.';
 async function api(method, path, body, headers = {}, auth = srvState) {
-  const res = await fetch(auth.url + path, { method, cache: 'no-store', body, headers: { ...(auth.token ? { Authorization: 'Bearer ' + auth.token } : {}), ...headers } });
+  const mine = auth === srvState && !!auth;
+  if (mine && tokenStale() && !refreshing && Date.now() - refreshTried > 3600e3 / 4) await refreshToken();
+  else if (mine && refreshing) await refreshing;
+  const send = token => fetch(auth.url + path, { method, cache: 'no-store', body, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers } });
+  const sent = auth.token;
+  let res = await send(sent);
+  // a request that left just before a refresh finished can meet a server that has already moved on: use the new token once
+  if (res.status === 401 && mine && srvState && srvState.token && srvState.token !== sent) res = await send(srvState.token);
   let data = null; try { data = await res.json(); } catch (e) { data = null; }
+  if (res.status === 401 && mine && path !== '/api/token') markSignedOut(data);
   return { status: res.status, data };
 }
 /* Run an import without its pop-up messages; the first useful one is shown briefly instead. */
@@ -42,18 +79,35 @@ async function connectServer(url, code, name) {
   catch (e) { return alert("Can't reach that address. Check it and your internet connection."); }
   if (r.status !== 200) return alert(r.data && r.data.error || 'The server refused that code.');
   if (db && db.role !== r.data.role) return alert(`That code is for the ${r.data.role}, but this phone is set up as the ${db.role}. Nothing was changed.`);
-  srvState = { url, token: r.data.token, device: r.data.device, role: r.data.role, ownerVersion: 0, workerVersions: {} };
+  srvState = { url, token: r.data.token, device: r.data.device, role: r.data.role, got: Date.now(), expires: r.data.expires, name: String(name || '').slice(0, 40), ownerVersion: 0, workerVersions: {} };
   srvKeep(); net.conflict = false; net.problem = '';
   toast('Connected to the server.');
   syncNow(true); render();
 }
+
+/* A phone whose sign-in ran out (or that was removed) gets a new one from a fresh invite code. The old token goes
+   with the code, so the server can recognise the same phone and keep its place, its file and its alerts. */
+async function reconnectServer(code) {
+  const old = srvState; if (!old) return;
+  let r;
+  try { r = await api('POST', '/api/redeem', JSON.stringify({ code, name: old.name || '', token: old.token }), { 'Content-Type': 'application/json' }, { url: old.url }); }
+  catch (e) { return alert("Can't reach the server. Check your internet connection and try again."); }
+  if (r.status !== 200) return alert(r.data && r.data.error || 'The server refused that code.');
+  if (r.data.role !== old.role) return alert(`That code is for the ${r.data.role}, but this phone is the ${old.role}. Nothing was changed.`);
+  srvState = { ...old, token: r.data.token, device: r.data.device, got: Date.now(), expires: r.data.expires, signedOut: null };
+  srvKeep(); net.problem = ''; net.conflict = false; refreshTried = 0;
+  if (r.data.device !== old.device && typeof pushNet !== 'undefined') pushNet.sig = '';   // a new device id: alerts must be registered again
+  toast('Reconnected to the server.');
+  syncNow(true); if (typeof pushPref === 'function' && pushPref()) pushUpload(true); render();
+}
+const signedOutBanner = () => (srvState && srvState.signedOut ? banner(srvState.signedOut === 'expired' ? 'Server sign-in ran out. Open Sync and tap Reconnect.' : 'This phone was removed from the server. Open Sync and tap Reconnect.') : '');
 
 async function pullOwnerFile(manual) {
   const have = srvState.ownerVersion;
   const r = await api('GET', `/api/owner?since=${have}`);
   if (!srvState || srvState.ownerVersion !== have) return;   // changed while waiting (for example "Replace server data"): the next sync starts afresh
   if (r.status === 304) return;
-  if (r.status === 401) throw new Error('This phone was removed from the server. Disconnect and connect again with a new code.');
+  if (r.status === 401) throw new Error(signedOutText());
   if (r.status !== 200) throw new Error((r.data && r.data.error) || 'Server error');
   const { version, text } = r.data;
   if (!text) { srvState.ownerVersion = 0; srvState.pushedMark = null; srvKeep(); return; }   // the server is empty (new or reset): this phone sends its data
@@ -104,6 +158,7 @@ async function pushWorkerRequests() {
 async function syncNow(manual) {
   if (!srvState) return;
   if (net.busy) { net.again = true; return; }
+  if (srvState.signedOut) { net.problem = signedOutText(); return refreshSync(); }
   if (!navigator.onLine) { net.problem = 'Offline. Changes are kept and will sync later.'; return refreshSync(); }
   net.busy = true; net.problem = ''; net.older = false;
   try {
@@ -203,8 +258,8 @@ function serverSection() {
   const when = net.at ? new Date(net.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'not yet';
   return `<h2>Sync by server</h2><p><b>Connected</b> to ${esc(host)} as the ${esc(srvState.role)}. Last synced: ${when}.${net.busy ? ' Syncing\u2026' : ''}</p>
     ${net.problem ? `<p class="late">${esc(net.problem)}</p>` : ''}
-    <div class="stack">${btn('Sync now', 'syncNow')}${net.conflict && owner ? btn("Use the server's version", 'useServer', '', 'quiet') : ''}${net.older && owner ? btn('Replace server data with this phone', 'pushAll', '', 'quiet') : ''}${owner ? btn('Invite a device', 'invite', '', 'quiet') + btn('Devices', 'devices', '', 'quiet') : ''}${btn('Disconnect', 'disconnect', '', 'quiet')}</div>
-    <p class="empty">Syncs while the app is open, and again whenever you open it. A phone cannot sync in the background.</p>
+    <div class="stack">${srvState.signedOut ? btn('Reconnect', 'reconnect') : btn('Sync now', 'syncNow')}${net.conflict && owner ? btn("Use the server's version", 'useServer', '', 'quiet') : ''}${net.older && owner ? btn('Replace server data with this phone', 'pushAll', '', 'quiet') : ''}${owner ? btn('Invite a device', 'invite', '', 'quiet') + btn('Devices', 'devices', '', 'quiet') : ''}${btn('Disconnect', 'disconnect', '', 'quiet')}</div>
+    <p class="empty">Syncs while the app is open, and again whenever you open it. A phone cannot sync in the background. The phone signs itself in again every day. If it isn't opened for 3 days, it needs a new code (Reconnect).</p>
     <h2>Alerts when the app is closed</h2>
     <p>Your server sends an alert, with the sound and icon badge, when a timer, restriction or penalty mode starts or ends, even if the app is closed. The alerts say only that something started or ended, never what. Needs the app on your Home Screen (iOS 16.4 or later).</p>
     <button type="button" role="switch" aria-checked="${pushPref()}" class="switch" data-act="pushToggle" data-id=""><span>Alerts when closed</span><b>${pushPref() ? 'On' : 'Off'}</b></button>
@@ -217,6 +272,12 @@ Object.assign(acts, {
     { name: 'name', label: 'Name for this phone (optional)' }
   ], f => { connectServer(f.url, f.code, f.name); }, 'Connect'),
   syncNow: () => syncNow(true),
+  reconnect: () => form('Reconnect to server', [
+    { type: 'note', label: (srvState && srvState.role === 'owner'
+      ? 'On the server, run: python3 task_track_server.py invite --role owner (add --data-dir if you set one). Or use Invite a device on another owner phone.'
+      : `Ask ${S.ownerName || 'the owner'} to make a code: Sync > Invite a device.`) + ' The code works once, for 1 hour. Your data on this phone is kept.' },
+    { name: 'code', label: 'New code', required: true }
+  ], f => { reconnectServer(f.code); }, 'Reconnect'),
   pushToggle: () => (pushPref() ? pushDisable() : pushEnable()),
   useServer: async () => {
     if (!confirm("Replace this phone's unsaved changes with the server's version?")) return;
@@ -235,7 +296,7 @@ Object.assign(acts, {
     syncNow(true);
   },
   invite: () => form('Invite a device', [
-    { type: 'note', label: 'The code works once, for 24 hours.' },
+    { type: 'note', label: 'The code works once, for 1 hour. It also reconnects a phone whose sign-in has run out.' },
     { name: 'role', label: 'Who is it for?', type: 'select', options: [['worker', `${S.workerName}'s phone`], ['owner', 'Another phone of mine']] }
   ], f => {
     api('POST', '/api/invite', JSON.stringify({ role: f.role }), { 'Content-Type': 'application/json' }).then(r => {
@@ -252,7 +313,7 @@ Object.assign(acts, {
     const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? 'just now' : m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
     const list = r.data.devices;
     form('Devices', [
-      { type: 'note', pre: true, label: list.map(d => `${d.name} (${d.role}${d.current ? ', this phone' : ''}), seen ${ago(d.last_seen)}`).join('\n') },
+      { type: 'note', pre: true, label: list.map(d => `${d.name} (${d.role}${d.current ? ', this phone' : ''}), seen ${ago(d.last_seen)}${d.expired ? ' - needs a new code' : ''}`).join('\n') },
       { name: 'rm', label: 'Remove a device (it is signed out at once)', type: 'select', options: [['', 'Keep them all'], ...list.filter(d => !d.current).map(d => [d.id, `${d.name} (${d.role})`])] }
     ], f => {
       if (!f.rm) return;
