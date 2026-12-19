@@ -36,7 +36,7 @@ const stamp = (type, d) => ({ id: uid(), at: new Date().toISOString(), type, d }
 /* Owner: write to the record. */
 function emit(type, d) {
   if (db.role !== 'owner') return;
-  if (type !== 'save.pay') settleSavings(true);   // record the savings interest and returns due so far first, so a change never applies to the past
+  if (type !== 'save.pay' && type !== 'loan.pay') settleSavings(true);   // record the savings interest and returns due so far first, so a change never applies to the past
   db.events.push(stamp(type, d));
   S = L.build(db.events, db.queue);
   save(); render();
@@ -46,10 +46,11 @@ function emit(type, d) {
    save.pay events; the worker's phone only shows what has been recorded. force also records days that earned nothing,
    so a later change to the rate or the balance never reaches back to them. */
 function settleSavings(force) {
-  if (!db || db.role !== 'owner' || !S || !S.savings || !S.savings.size) return false;
-  const due = L.savingsDue(S, new Date()).filter(x => force || x.amount > 0 || x.kind === 'release');
+  if (!db || db.role !== 'owner' || !S || !S.savings || (!S.savings.size && !S.loans.size)) return false;
+  const now = new Date(), keep = x => force || x.amount > 0 || x.kind === 'release';
+  const due = [...L.savingsDue(S, now).filter(keep).map(x => ['save.pay', x]), ...L.loansDue(S, now).filter(keep).map(x => ['loan.pay', x])];
   if (!due.length) return false;
-  for (const x of due) db.events.push(stamp('save.pay', x));
+  for (const [type, x] of due) db.events.push(stamp(type, x));
   S = L.build(db.events, db.queue);
   return true;
 }
@@ -71,7 +72,7 @@ function decide(r, ok, extra = {}) {
 const queued = id => db.queue.find(q => q.id === id);
 /* Requests the owner's phone approves itself on import: starting a task, declining an offered one, progress notes and
    worker-started timers. Only finishing, failing, giving up, purchases, extensions and early lifts wait for the owner. */
-const AUTO = ['item.start', 'job.accept', 'job.decline', 'job.progress', 'job.bonus', 'save.open', 'save.in', 'save.out'];
+const AUTO = ['item.start', 'job.accept', 'job.decline', 'job.progress', 'job.bonus', 'save.open', 'save.in', 'save.out', 'loan.repay'];
 function autoApprove(fresh) {
   let n = 0;
   for (const r of fresh) {
@@ -88,7 +89,7 @@ const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
 /* What the worker may receive is an allow-list: a new kind of event stays with the owner until someone decides it is shared.
    Every event type must be in exactly one of PRIVATE, SHARED or the worker's requests (tests/hardening.js checks it). */
 const SHARED = ['adjust', 'buy.approve', 'buy.counter', 'buy.decline', 'buy.fulfil', 'decide', 'item.again', 'item.save', 'timer.begin', 'item.skip', 'item.unskip', 'job.grade', 'job.offer', 'job.penalty', 'job.redo', 'job.reject', 'job.terms',
-  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'save.close', 'save.pay', 'save.type', 'save.typedel', 'save.until', 'setup', 'theme.save', 'workerpin.set'];
+  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'loan.pay', 'loan.setup', 'save.close', 'save.pay', 'save.type', 'save.typedel', 'save.until', 'setup', 'theme.save', 'workerpin.set'];
 const shared = e => SHARED.includes(e.type);
 /* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
 function sharedEvents(events, now = new Date()) {
@@ -809,6 +810,40 @@ const acts = {
       { name: 'bonuses', label: 'Bonus options (tick any)', type: 'checks', value: [], options: live.map(o => [o.id, `${o.title}: +${pts(o.points)} extra${o.note ? '. ' + o.note : ''}`]) }
     ], f => { if (!(f.bonuses || []).length) { alert('Tick at least one bonus option.'); return false; } ask('job.bonus', { jobId: id, bonusIds: f.bonuses }); }, 'Add');
   },
+  loanSetup: () => {
+    const t = S.loanSetup;
+    form('Loans', [
+      { type: 'note', label: `${WRK()} can ask for one loan at a time and pays it back whenever they like. You approve or decline each request; your phone records the interest each day at 8am, added to what is owed. A change here applies to new loans only.` },
+      { name: 'on', label: 'Allow loans', type: 'select', value: t.on ? 'yes' : 'no', options: [['yes', 'Yes'], ['no', 'No']] },
+      { name: 'kind', label: 'Daily interest', type: 'select', value: t.kind, options: [['fixed', 'A fixed number of points'], ['percent', 'A percentage of what is owed (rounded up)']] },
+      { name: 'value', label: 'Points, or percentage (decimals allowed; 0 = no interest)', type: 'number', step: 'any', value: t.value || 0, required: true }
+    ], f => {
+      const v = Number(f.value);
+      if (!(v >= 0) || (f.kind === 'fixed' && !Number.isInteger(v)) || (f.kind === 'percent' && v > 100)) { alert(f.kind === 'fixed' ? 'Enter the daily points as a whole number, 0 or more.' : 'Enter the percentage from 0 to 100.'); return false; }
+      emit('loan.setup', { on: f.on === 'yes', kind: f.kind, value: v });
+    }, 'Save');
+  },
+  loanAsk: () => {
+    form('Ask for a loan', [
+      { type: 'note', label: `${OWN()} approves or declines it. ${loanTermsText(S.loanSetup)}, starting at the next 8am after it is approved. You can pay back any amount at any time, and you cannot ask for another loan until this one is paid off.` },
+      { name: 'amount', label: 'Points to borrow', type: 'number', required: true },
+      { name: 'note', label: 'What is it for? (optional)', type: 'textarea' }
+    ], f => { const amt = Number(f.amount); if (!Number.isInteger(amt) || amt < 1) { alert('Enter a whole number of points, 1 or more.'); return false; } ask('loan.request', { loanId: uid(), amount: amt, note: f.note.trim() }); }, 'Ask');
+  },
+  loanRepay: id => {
+    const l = S.loans.get(id); if (!l) return;
+    const most = Math.min(l.balance, Math.max(0, S.balance));
+    if (most < 1) return alert('You have no points to pay back with just now.');
+    form('Pay back', [
+      { type: 'note', label: `You owe ${pts(l.balance)} and have ${pts(S.balance)}. Paying it all clears the loan.` },
+      { name: 'amount', label: 'Points to pay back', type: 'number', value: most, required: true }
+    ], f => { const amt = Number(f.amount); if (!Number.isInteger(amt) || amt < 1 || amt > most) { alert(`Enter a whole number from 1 to ${most}.`); return false; } ask('loan.repay', { loanId: id, amount: amt }); }, 'Pay back');
+  },
+  reqLoan: id => {
+    const r = queued(id); if (!r) return;
+    form('Change the loan amount', [{ name: 'amount', label: 'Points to lend', type: 'number', value: r.d.amount, required: true }, { name: 'reason', label: 'Message (optional)', type: 'textarea' }],
+      f => { const amt = Number(f.amount); if (!Number.isInteger(amt) || amt < 1) { alert('Enter a whole number of points, 1 or more.'); return false; } decide(r, true, { d: { amount: amt }, reason: f.reason }); }, 'Approve');
+  },
   saveTypeNew: () => saveTypeForm(),
   saveTypeEdit: id => saveTypeForm(S.saveTypes.get(id)),
   saveTypeToggle: id => { const t = S.saveTypes.get(id); if (t) emit('save.type', { ...t, on: !t.on }); },
@@ -1402,6 +1437,7 @@ function describe(r) {
   const task = (item && item.title) || (job && job.title) || d.title || queuedTitle(d.jobId) || 'a task';
   const reward = (buy && buy.title) || d.title || 'a reward';
   return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.progress': `Progress: ${task}`, 'rule.break': `Broke a rule: ${d.title || 'a rule'}`, 'job.bonus': `Add bonus options: ${task}`,
+    'loan.request': `Loan: ${pts(+d.amount || 0)}`, 'loan.repay': `Loan repayment: ${pts(+d.amount || 0)}`,
     'save.open': `Open savings: ${((S.saveTypes.get(d.typeId) || {}).title) || 'account'}, ${pts(+d.amount || 0)}`, 'save.in': `Pay into savings: ${pts(+d.amount || 0)}`, 'save.out': `Take out of savings: ${pts(+d.amount || 0)}`, 'job.log': `Done: ${task}`,
     'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}`, 'item.start': `Start timer: ${(S.jobs.get(d.jobId) || S.buys.get(d.buyId) || {}).title || 'item'}`, 'restr.lift': `Lift early: ${(S.restrs.get(d.restrId) || {}).title || 'restriction'}` }[r.type] + count;
 }
@@ -1416,6 +1452,7 @@ function requestCard(r, n) {
   const item = S.items.get(d.taskId || d.rewardId), now = item ? L.price(S, item, L.day(new Date(r.at))).points : null;
   let value = '', body = `<small>Asked ${nice(r.at)}</small>` + p(d.note), a;
   if (r.type === 'buy.request') value = pts(+d.cost || 0);
+  if (r.type === 'loan.request') { value = pts(+d.amount || 0); body += p(`Wants to borrow ${pts(+d.amount || 0)}. ${loanTermsText(S.loanSetup)}. Interest starts at the next 8am after you approve.`); }
   else if (r.type === 'job.log' || r.type === 'item.suggest' || (r.type === 'job.accept' && d.taskId)) value = pts(+d.points || 0);
   if (value && now !== null && now !== +(d.cost ?? d.points)) body += `<p class="offer">Your list says ${pts(now)}. Check before approving.</p>`;
   if (ok && r.type === 'buy.request') body += odNotice(+d.cost || 0);
@@ -1438,7 +1475,7 @@ function requestCard(r, n) {
   else if (r.type === 'job.extend') a = btn('Approve', 'reqApprove', r.id) + btn('Change date', 'reqExtend', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'item.suggest') a = btn('Amend and add', 'reqItem', r.id) + btn('Turn down', 'reqReject', r.id, 'quiet');
   else if (r.type === 'restr.lift') a = btn('Approve', 'reqApprove', r.id) + btn('Amend', 'reqLift', r.id, 'quiet') + btn('Turn down', 'reqReject', r.id, 'quiet');
-  else a = btn('Approve', 'reqApprove', r.id) + (r.type === 'buy.request' ? btn('Amend', 'reqPrice', r.id, 'quiet') : '') + (r.type === 'job.accept' && d.taskId ? btn('Amend', 'reqPoints', r.id, 'quiet') : '') + btn('Turn down', 'reqReject', r.id, 'quiet');
+  else a = btn('Approve', 'reqApprove', r.id) + (r.type === 'buy.request' ? btn('Amend', 'reqPrice', r.id, 'quiet') : '') + (r.type === 'loan.request' ? btn('Change amount', 'reqLoan', r.id, 'quiet') : '') + (r.type === 'job.accept' && d.taskId ? btn('Amend', 'reqPoints', r.id, 'quiet') : '') + btn('Turn down', 'reqReject', r.id, 'quiet');
   const job = S.jobs.get(d.jobId);
   if (job && job.mandatory) body = tag + body;
   if (job && r.type === 'job.submit') body += dueLine(job, r.at) + (job.due ? p('Marked done ' + when(r.at)) : '');
@@ -1633,6 +1670,25 @@ function savingsSection() {
   return `<h2>Savings</h2>` + head + accts.map(acctCard).join('') +
     (owner ? `<h2>Savings account types</h2>${types.map(typeCard).join('') || `<p class="empty">Add the kinds of account ${esc(WRK())} can open.</p>`}<div class="stack">${btn('New account type', 'saveTypeNew', '', 'quiet')}</div>`
       : (types.some(t => t.on) ? `<div class="stack">${btn('Open a savings account', 'saveOpen', '')}</div>` : ''));
+}
+/* ---------- loans ---------- */
+const loanTermsText = t => (!t || !(t.value > 0) ? 'No interest' : t.kind === 'percent' ? `Interest: ${t.value}% of what is owed each day at 8am, rounded up` : `Interest: ${pts(t.value)} a day at 8am while anything is owed`);
+function loanSection() {
+  const owner = db.role === 'owner', set = S.loanSetup, loans = [...S.loans.values()], open = loans.find(l => !l.closedAt), now = new Date();
+  if (!owner && !set.on && !open) return '';
+  let cards = '';
+  if (open && open.waiting) cards += card('Loan asked for', pts(open.pending), `<p class="empty">Waiting for ${esc(OWN())} to approve it.</p>`);
+  else if (open) {
+    const next = L.loanInterest(open, open.balance);
+    cards += card('Loan', `${pts(open.balance)} owed`, (open.pending ? `<p class="empty">Waiting: ${pts(-open.pending)} paid back</p>` : '') +
+      p(`Borrowed ${pts(open.amount)} on ${nice(open.startedAt)}. Paid back so far: ${pts(open.repaid)}. Interest so far: ${pts(open.interest)}.`) + p(loanTermsText(open) + (owner ? '' : '. These terms stay the same until it is paid off.')) +
+      (open.lastInterest && open.lastInterest.amount ? `<p>Last interest: +${pts(open.lastInterest.amount)}, recorded ${esc(nice(open.lastInterest.at))}</p>` : '') + (next ? `<small>Expected at the next 8am: ${esc(next.text)}</small>` : ''),
+      owner ? '' : btn('Pay back', 'loanRepay', open.id));
+  }
+  const setup = owner ? card('Loans', set.on ? 'On' : 'Off', p(set.on ? `${esc(WRK())} can ask for one loan at a time, for any amount; you approve or decline each one. ${loanTermsText(set)} for new loans.` : `${esc(WRK())} cannot ask for a loan.`) + p('A change applies to new loans only.'), btn('Set up loans', 'loanSetup', '', 'quiet')) : '';
+  const ask = !owner && set.on && !open ? `<p>You can ask ${esc(OWN())} for a loan. ${esc(loanTermsText(set))}. You pay back what you like, when you like.</p><div class="stack">${btn('Ask for a loan', 'loanAsk', '')}</div>` : '';
+  const past = loans.filter(l => l.closedAt).length;
+  return `<h2>Loan</h2>` + cards + ask + setup + (past ? `<p class="empty">${past} loan${past === 1 ? '' : 's'} paid off.</p>` : '');
 }
 function saveTypeForm(t) {
   const x = t || {};
@@ -2088,6 +2144,10 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 91, title: 'Loans', items: [
+    ['new', 'owner', 'Turn on loans on the Points tab and set the daily interest (fixed points, or a percentage of what is owed, rounded up). ' + WRK() + ' asks for an amount; you approve it, change the amount or decline it in the Inbox. Your phone records the interest each day at 8am; a change to the set-up applies to new loans only.'],
+    ['new', 'worker', 'You can ask ' + OWN() + ' for a loan on the Points tab, one at a time. Once approved the points are added to your balance. Interest is added to what you owe each day at 8am from the next morning, and you can pay back any amount whenever you like.'],
+  ] },
   { v: 90, title: 'Savings accounts', items: [
     ['new', 'owner', 'Set up savings account types on the Points tab: daily interest (fixed points or a percentage of the balance, paid in at 8am), a minimum balance, the most that can be paid in, and an optional minimum time before anything can be taken out. Edit, switch off or delete a type at any time; interest changes apply from the next 8am. You can close any account, returning its points at once, or change its return date.'],
     ['new', 'worker', 'Open savings accounts on the Points tab. Points you pay in earn interest for each day at 8am, recorded by ' + OWN() + '\'s phone, and cannot be spent until they come back to your main balance. Each account shows its balance, its terms, the last interest paid and, if it has a minimum time, the date your points come back.'],
@@ -2270,7 +2330,7 @@ const screens = {
     Rules: rulebook,
     Penalties: penaltiesScreen,
     Restrictions: restrictionsScreen,
-    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + odSection() + savingsSection() + section('History', history(), 'No points yet.'),
+    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + odSection() + savingsSection() + loanSection() + section('History', history(), 'No points yet.'),
     Settings: syncScreen
   },
   worker: {
@@ -2279,7 +2339,7 @@ const screens = {
     Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + taskFilterBar() + grouped('Available tasks', taskList(), itemCard, taskEmpty('No tasks yet.'), 'tasks'),
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (rewardsOff() ? banner(rewardsOff().text) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
-    Points: () => savingsSection() + odSection() + section('History', history(), 'No points yet.'),
+    Points: () => loanSection() + savingsSection() + odSection() + section('History', history(), 'No points yet.'),
     Settings: syncScreen
   }
 };

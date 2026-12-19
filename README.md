@@ -246,6 +246,13 @@ A restriction takes no points. It asks the worker to do, or not do, something fo
 - **Owner controls:** on each open account, **Close and return points** ends it at once and returns everything, and **Change return date** sets a new date (blank = can take out any time; a time already past returns the points now). A change to a type's minimum time applies only to accounts opened after it.
 - Opening, paying in and taking out are requests that your phone accepts by itself when it imports them, as long as they are still allowed then. Until then the worker sees them as waiting.
 
+## Loans
+- **Set-up (owner, Points tab):** **Set up loans** turns loans on or off and sets the daily interest: a fixed number of points, or a percentage of what is owed (decimals allowed). A change applies only to loans taken after it; a loan already running keeps the terms it started with.
+- **Asking (worker, Points tab):** **Ask for a loan** asks for any number of points, with an optional note. Only one loan can be open at a time, and no new one can be asked for until it is paid off.
+- **Approving:** the request waits in your Inbox. **Approve** lends the amount asked, **Change amount** lends a different amount, and **Turn down** declines it. When approved, the points are added to the worker's balance.
+- **Interest:** only your phone works it out, as with savings. From the next 8am after approval, each day's interest is added to what is owed. A percentage is rounded up to a whole point and is at least 1 point while anything is owed. For example 10% of 44 points is 4.4, which rounds up to 5.
+- **Paying back:** the worker taps **Pay back** and chooses any amount up to what is owed and what they have. Your phone accepts it by itself on import. Paying the whole amount clears the loan.
+
 ## Penalty mode
 - On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off. Tasks done while it is on earn 0 points (judged by when the work was sent, so a task sent before it started still earns). When you turn it on you can also tick saved restrictions to start and mandatory tasks to give (they carry no points); once every one of those tasks is ranked as done, you are asked whether to switch penalty mode off. **Change end time** asks only for the time.
 - Send an update when you turn it on or off. Both phones use their own clock.

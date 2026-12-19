@@ -54,7 +54,7 @@
   /* What a worker may ASK for. Nothing here counts until the owner decides. The owner's phone decides some of these
      itself on import (starting or declining a task, progress notes, worker-started timers); only finishing, failing,
      giving up, purchases, extensions and early lifts wait for the owner. */
-  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'job.bonus', 'rule.break', 'save.open', 'save.in', 'save.out'];
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'job.bonus', 'rule.break', 'save.open', 'save.in', 'save.out', 'loan.request', 'loan.repay'];
   const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
     !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
@@ -72,7 +72,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), saveTypes: new Map(), savings: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), saveTypes: new Map(), savings: new Map(), loanSetup: { on: false, kind: 'fixed', value: 0 }, loans: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -133,6 +133,25 @@
         saveMove(s, s.savings.get(id), Math.max(0, num(d.amount)), e.at, preview, 'Opened with');
         break;
       }
+      // a loan: the worker asks for an amount (the owner approves or declines it), and pays any amount back whenever they like
+      case 'loan.request': {
+        const id = str(d.loanId); if (s.loans.has(id)) break;
+        const amt = Math.max(0, num(d.amount)), t = s.loanSetup;
+        if (preview) { s.loans.set(id, { id, amount: amt, balance: 0, pending: amt, waiting: true, kind: t.kind, value: t.value, startedAt: '', paidTo: '', closedAt: '', interest: 0, repaid: 0, history: [] }); break; }
+        s.loans.set(id, { id, amount: amt, balance: amt, pending: 0, waiting: false, kind: t.kind, value: t.value, startedAt: e.at, paidTo: e.at, closedAt: '', interest: 0, repaid: 0, history: [{ at: e.at, amount: amt, text: `Borrowed ${amt} pt${amt === 1 ? '' : 's'}` }] });
+        post(s, e.at, amt, `Loan: ${amt} pt${amt === 1 ? '' : 's'} borrowed`);
+        break;
+      }
+      case 'loan.repay': {
+        const l = s.loans.get(str(d.loanId)), amt = Math.max(0, num(d.amount));
+        if (!l || l.closedAt || l.waiting || !amt) break;
+        if (preview) { l.pending -= amt; break; }
+        const pay = Math.min(amt, l.balance);
+        l.balance -= pay; l.repaid += pay; l.history.push({ at: e.at, amount: -pay, text: `Paid back ${pay} pt${pay === 1 ? '' : 's'}` }); l.history = l.history.slice(-60);
+        post(s, e.at, -pay, `Loan repayment${l.balance <= 0 ? ': loan cleared' : ''}`);
+        if (l.balance <= 0) { l.balance = 0; l.closedAt = e.at; }
+        break;
+      }
       case 'save.in': { const a = s.savings.get(str(d.accountId)); if (a && !a.closedAt) saveMove(s, a, Math.max(0, num(d.amount)), e.at, preview, 'Paid in'); break; }
       case 'save.out': { const a = s.savings.get(str(d.accountId)); if (a && !a.closedAt) saveMove(s, a, -Math.max(0, num(d.amount)), e.at, preview, 'Taken out'); break; }   // the worker adds bonus options to a task they were given
       case 'job.log': if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0, sentAt: e.sent || e.at }, e.at, 'submitted'); made(s.jobs, d.jobId); } break;
@@ -185,6 +204,8 @@
     const item = s.items.get(d.taskId), free = !item || taskFree(s, item, e.at);
     switch (e.type) {
       case 'job.accept': { const ids = bonusIdsOf(d), it = job ? s.items.get(job.taskId) : item; return (job ? job.status === 'offered' : !!item && !item.archived && free) && (!ids.length || (!!it && bonusOk(s, it, ids, e.at, job))); }
+      case 'loan.request': { const amt = +d.amount; return !!s.loanSetup.on && !!str(d.loanId) && !s.loans.has(str(d.loanId)) && !activeLoan(s) && Number.isInteger(amt) && amt >= 1 && amt <= 1000000; }
+      case 'loan.repay': { const l = s.loans.get(str(d.loanId)), amt = +d.amount; return !!l && !l.closedAt && !l.waiting && Number.isInteger(amt) && amt >= 1 && amt <= l.balance && amt <= s.balance; }
       case 'save.open': { const t = s.saveTypes.get(str(d.typeId)), amt = +d.amount; return !!t && t.on && !t.deleted && !s.savings.has(str(d.accountId)) && !!str(d.accountId) && Number.isInteger(amt) && amt >= Math.max(1, t.min) && amt <= s.balance && (!(t.max > 0) || amt <= t.max); }
       case 'save.in': { const a = s.savings.get(str(d.accountId)), t = a && s.saveTypes.get(a.typeId), amt = +d.amount; return !!a && !a.closedAt && !(a.lockUntil && new Date(a.lockUntil) <= new Date(e.at)) && !!t && t.on && !t.deleted && Number.isInteger(amt) && amt >= 1 && amt <= s.balance && (!(t.max > 0) || a.balance + amt <= t.max); }
       case 'save.out': { const a = s.savings.get(str(d.accountId)), t = a && s.saveTypes.get(a.typeId), amt = +d.amount; return !!a && !a.closedAt && !a.lockUntil && Number.isInteger(amt) && amt >= 1 && amt <= a.balance && (amt === a.balance || a.balance - amt >= ((t && t.min) || 0)); }
@@ -267,7 +288,7 @@
     if (!t || !(t.value > 0) || !(balance > 0)) return null;
     if (t.kind === 'fixed') return { amount: t.value, text: `${t.value} pt${t.value === 1 ? '' : 's'} a day` };
     const raw = balance * t.value / 100, amount = Math.round(raw + 1e-9);
-    return { amount, text: `${t.value}% of ${balance} pts = ${+raw.toFixed(2)}${amount !== raw ? `, rounded to ${amount} pt${amount === 1 ? '' : 's'}` : ' pts'}` };
+    return { amount, text: `${t.value}% of ${balance} pts = ${+raw.toFixed(2)}${amount !== raw ? `, rounded to ${amount} pt${amount === 1 ? '' : 's'}` : (amount === 1 ? ' pt' : ' pts')}` };
   }
   /* What the owner's phone has still to record for each open account, up to now: interest for each 8am since the last
      recorded one (from the type's settings now: the owner's phone records everything due before any change it makes),
@@ -287,6 +308,21 @@
       if (release) out.push({ accountId: a.id, kind: 'release', amount: bal, upTo: release.toISOString(), text: 'Minimum time over: everything returned' });
     }
     return out;
+  }
+  const activeLoan = s => [...s.loans.values()].find(l => !l.closedAt && !l.waiting) || null;
+  /* Loan interest is a charge, so a percentage is rounded up to a whole point, and is at least 1 while anything is owed (as with the overdraft). */
+  function loanInterest(l, balance) {
+    if (!l || !(l.value > 0) || !(balance > 0)) return null;
+    if (l.kind === 'fixed') return { amount: l.value, text: `${l.value} pt${l.value === 1 ? '' : 's'} a day` };
+    const raw = balance * l.value / 100, amount = Math.max(1, Math.ceil(raw - 1e-9));
+    return { amount, text: `${l.value}% of ${balance} pts = ${+raw.toFixed(2)}${amount !== raw ? `, rounded up to ${amount} pt${amount === 1 ? '' : 's'}` : (amount === 1 ? ' pt' : ' pts')}` };
+  }
+  /* What the owner's phone has still to record on the open loan: interest for each 8am since the last record (from the loan's own terms). */
+  function loansDue(s, now) {
+    const l = activeLoan(s), end = new Date(now); if (!l) return [];
+    let bal = l.balance, total = 0, days = 0, last = ''; const parts = [];
+    for (let at = next8(l.paidTo || l.startedAt), k = 0; at <= end && k < 2000; at = next8(at), k++) { const i = loanInterest(l, bal), amt = i ? i.amount : 0; bal += amt; total += amt; days++; last = at.toISOString(); if (parts.length < 31) parts.push(amt); }
+    return days ? [{ loanId: l.id, amount: total, upTo: last, days, text: `Interest for ${days} day${days === 1 ? '' : 's'} to ${last.slice(0, 10)}: ${l.kind === 'percent' ? l.value + '% of what is owed' : l.value + ' pts a day'}${days > 1 ? ` (${parts.join(' + ')}${days > parts.length ? ' + \u2026' : ''})` : ''} = ${total} pt${total === 1 ? '' : 's'}` }] : [];
   }
   const saveRate0 = t => (!t || !(t.value > 0) ? 'no interest' : `${t.value} pt${t.value === 1 ? '' : 's'} a day`);
   const saveLocked = (a, t) => !!a.lockUntil && new Date(t) < new Date(a.lockUntil);
@@ -351,6 +387,15 @@
           break;
         }
         case 'save.typedel': { const t = s.saveTypes.get(str(d.id)); if (t) { t.deleted = true; t.on = false; } break; }
+        case 'loan.setup': { const kind = d.kind === 'percent' ? 'percent' : 'fixed', v = Math.max(0, Math.round(+d.value * 100) / 100 || 0); s.loanSetup = { on: !!d.on, kind, value: kind === 'percent' ? Math.min(100, v) : Math.round(v) }; break; }   // new loans only: one already taken keeps its own terms
+        case 'loan.pay': {   // interest recorded by the owner's phone: it is added to what is owed
+          const l = s.loans.get(str(d.loanId));
+          if (!l || l.closedAt || l.waiting) break;
+          const amt = Math.max(0, num(d.amount)); l.balance += amt; l.interest += amt; l.paidTo = iso(d.upTo, l.paidTo);
+          if (amt) { l.history.push({ at: e.at, amount: amt, text: str(d.text) }); l.history = l.history.slice(-60); }
+          l.lastInterest = { at: e.at, amount: amt, upTo: l.paidTo };
+          break;
+        }
         case 'save.pay': {   // recorded by the owner's phone: interest into the account, or the return of everything at the end of its minimum time
           const a = s.savings.get(str(d.accountId));
           if (!a || a.closedAt) break;
@@ -566,6 +611,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { savingsDue, saveInterest, saveLocked, tbLeft, tbOpen, bonusAll, bonusesFor, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
+  const api = { loansDue, loanInterest, activeLoan, savingsDue, saveInterest, saveLocked, tbLeft, tbOpen, bonusAll, bonusesFor, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
