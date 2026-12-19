@@ -59,7 +59,7 @@ function decide(r, ok, extra = {}) {
 const queued = id => db.queue.find(q => q.id === id);
 /* Requests the owner's phone approves itself on import: starting a task, declining an offered one, progress notes and
    worker-started timers. Only finishing, failing, giving up, purchases, extensions and early lifts wait for the owner. */
-const AUTO = ['item.start', 'job.accept', 'job.decline', 'job.progress'];
+const AUTO = ['item.start', 'job.accept', 'job.decline', 'job.progress', 'job.bonus'];
 function autoApprove(fresh) {
   let n = 0;
   for (const r of fresh) {
@@ -76,7 +76,7 @@ const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
 /* What the worker may receive is an allow-list: a new kind of event stays with the owner until someone decides it is shared.
    Every event type must be in exactly one of PRIVATE, SHARED or the worker's requests (tests/hardening.js checks it). */
 const SHARED = ['adjust', 'buy.approve', 'buy.counter', 'buy.decline', 'buy.fulfil', 'decide', 'item.again', 'item.save', 'timer.begin', 'item.skip', 'item.unskip', 'job.grade', 'job.offer', 'job.penalty', 'job.redo', 'job.reject', 'job.terms',
-  'job.withdraw', 'offer.clear', 'offer.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'setup', 'theme.save', 'workerpin.set'];
+  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'setup', 'theme.save', 'workerpin.set'];
 const shared = e => SHARED.includes(e.type);
 /* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
 function sharedEvents(events, now = new Date()) {
@@ -98,7 +98,8 @@ const buys = (...st) => [...S.buys.values()].filter(b => st.includes(b.status)).
 /* ---------- small UI helpers ---------- */
 let appVersion = '';
 const btn = (label, act, id, cls = '') => `<button type="button" class="${cls}" data-act="${act}" data-id="${esc(id || '')}">${esc(label)}</button>`;
-const card = (title, badge, body, actions = '', cls = '') => `<article class="${cls}"><div class="row"><h3>${esc(title)}</h3>${badge ? `<b class="badge">${esc(badge)}</b>` : ''}</div>${body}${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
+const STAR = '<svg class="star" viewBox="0 0 24 24" width="18" height="18" role="img" aria-label="Bonus options available"><title>Bonus options available</title><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3 6.1 20.6l1.3-6.6L2.5 9.4l6.6-.8z" fill="currentColor"/></svg>';
+const card = (title, badge, body, actions = '', cls = '', star = false) => `<article class="${cls}"><div class="row"><h3>${esc(title)}${star ? STAR : ''}</h3>${badge ? `<b class="badge">${esc(badge)}</b>` : ''}</div>${body}${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
 const p = t => (t ? `<p>${esc(t)}</p>` : '');
 const section = (title, list, empty) => `<h2>${title}</h2>${list.length ? list.join('') : `<p class="empty">${empty}</p>`}`;
 
@@ -463,8 +464,10 @@ function gradeForm(j, done, editTitle) {
     { name: 'completeness', label: 'Completeness', type: 'select', value: 100, options: marks },
     ...(L.earnBlock(S, j.sentAt || j.at || new Date()) ? [{ type: 'note', label: `\u201c${L.earnBlock(S, j.sentAt || j.at || new Date()).title}\u201d stops ${WRK()} earning points, and it was active when this was done, so it will earn 0 points whatever you enter.` }] : L.locked(S, j.sentAt || j.at || new Date()) ? [{ type: 'note', label: `Penalty mode was on when this was done, so it will earn 0 points whatever you enter.` }] : []),
     { name: 'award', label: 'Points to award (you can override)', type: 'number', value: j.points, required: true },
+    ...(j.bonuses || []).flatMap(b => [{ type: 'note', label: `${WRK()} took the bonus \u201c${b.title}\u201d (+${pts(b.points)} extra).${b.note ? ' Conditions: ' + b.note : ''}` },
+      { name: 'bonus_' + b.id, label: `How much of \u201c${b.title}\u201d was done?`, type: 'select', value: 100, options: [100, 90, 75, 50, 25, 0].map(n => [n, `${n}%: ${pts(Math.round(b.points * n / 100))} of ${pts(b.points)}`]) }]),
     { name: 'feedback', label: 'Feedback (optional)', type: 'textarea' }
-  ], f => done({ accuracy: +f.accuracy, completeness: +f.completeness, award: +f.award, feedback: f.feedback }, f.title && f.title.trim()), 'Award points');
+  ], f => done({ accuracy: +f.accuracy, completeness: +f.completeness, award: +f.award, feedback: f.feedback, ...((j.bonuses || []).length ? { bonusPct: Object.fromEntries(j.bonuses.map(b => [b.id, +f['bonus_' + b.id]])) } : {}) }, f.title && f.title.trim()), 'Award points');
   el.addEventListener('input', e => { if (['base', 'accuracy', 'completeness'].includes(e.target.name)) el.elements.award.value = L.award(+el.elements.base.value, +el.elements.accuracy.value, +el.elements.completeness.value); });
 }
 const pinOk = async pin => (await pinHash(pin, db.pin.salt)) === db.pin.hash;
@@ -767,8 +770,44 @@ const acts = {
       emit('job.terms', { jobId: id, due: f.due, mandatory: f.mandatory === 'yes', penalty: +f.penalty || 0 });
     });
   },
-  accept: id => ask('job.accept', { jobId: id }),
-  take: id => { const i = S.items.get(id); ask('job.accept', { jobId: uid(), taskId: id, points: L.price(S, i, today()).points, period: L.periodKey(i.repeat, new Date()) }); },
+  accept: id => {
+    const j = S.jobs.get(id), it = j && S.items.get(j.taskId), live = it ? L.bonusesFor(S, it, today()).filter(o => !(j.bonuses || []).some(b => b.id === o.id)) : [];
+    if (!live.length) return ask('job.accept', { jobId: id });
+    form(`Start: ${j.title}`, [
+      { type: 'note', label: `Tick any bonus options you want to try for extra points. You still get the task points with none ticked, and ${OWN()} confirms how much of each was done when ranking it.` },
+      { name: 'bonuses', label: 'Bonus options (tick any)', type: 'checks', value: [], options: live.map(o => [o.id, `${o.title}: +${pts(o.points)} extra${o.note ? '. ' + o.note : ''}`]) }
+    ], f => { const ids = f.bonuses || []; ask('job.accept', { jobId: id, ...(ids.length ? { bonusIds: ids, bonusId: ids[0] } : {}) }); }, 'Start task');
+  },
+  take: id => {
+    const i = S.items.get(id), live = L.bonusesFor(S, i, today()), points = L.price(S, i, today()).points;
+    const go = bonusIds => ask('job.accept', { jobId: uid(), taskId: id, points, period: L.periodKey(i.repeat, new Date()), ...(bonusIds.length ? { bonusIds, bonusId: bonusIds[0] } : {}) });
+    if (!live.length) return go([]);
+    form(`Start: ${i.title}`, [
+      { type: 'note', label: `The task earns ${pts(points)}. Tick any bonus options you want to try, one or several, for extra points. You still get the task points with none ticked. Each bonus counts for as much of it as ${OWN()} confirms was done when ranking it.` },
+      { name: 'bonuses', label: 'Bonus options (tick any)', type: 'checks', value: [], options: live.map(o => [o.id, `${o.title}: +${pts(o.points)} extra${o.note ? '. ' + o.note : ''}`]) }
+    ], f => { go(f.bonuses || []); }, 'Start task');
+  },
+  /* A task the owner gave: the worker can add any open bonus options to it, so the owner sees the extra work when ranking. */
+  addBonus: id => {
+    const j = S.jobs.get(id), it = j && S.items.get(j.taskId); if (!it) return;
+    const have = new Set((j.bonuses || []).map(b => b.id)), live = L.bonusesFor(S, it, today()).filter(o => !have.has(o.id));
+    if (!live.length) return alert('There are no more bonus options open for this task.');
+    form(`Add bonuses: ${j.title}`, [
+      { type: 'note', label: `Tick any bonus options you are also doing. ${OWN()} confirms how much of each was done when ranking the task.` },
+      { name: 'bonuses', label: 'Bonus options (tick any)', type: 'checks', value: [], options: live.map(o => [o.id, `${o.title}: +${pts(o.points)} extra${o.note ? '. ' + o.note : ''}`]) }
+    ], f => { if (!(f.bonuses || []).length) { alert('Tick at least one bonus option.'); return false; } ask('job.bonus', { jobId: id, bonusIds: f.bonuses }); }, 'Add');
+  },
+  bonusAdd: id => taskBonusForm(id),
+  bonusEdit: id => taskBonusForm('', S.tbonus.get(id)),
+  bonusToggle: id => { const o = S.tbonus.get(id); if (o) emit('tbonus.set', { ...o, on: !o.on }); },
+  bonusDel: id => { const o = S.tbonus.get(id); if (o && confirm(`Delete the bonus "${o.title}"? Tasks already taken with it still keep it.`)) emit('tbonus.del', { id }); },
+  bonusReset: id => {
+    const o = S.tbonus.get(id); if (!o) return;
+    form(`Count: ${o.title}`, [
+      { type: 'note', label: `It has been used ${o.used} of ${o.max} times. Set the count (0 starts again), or change the most allowed on Edit. Tasks already taken with it still count while they are open.` },
+      { name: 'used', label: 'Times used', type: 'number', value: o.used, required: true }
+    ], f => { if (!(Number.isInteger(+f.used) && +f.used >= 0)) { alert('Enter a whole number, 0 or more.'); return false; } emit('tbonus.reset', { id, used: +f.used }); }, 'Set');
+  },
   decline: id => ask('job.decline', { jobId: id }),
   drop: id => { if (confirm('Give up this task? ' + OWN() + ' has to approve it, and may add a penalty.')) ask('job.drop', { jobId: id }); },
   progress: id => {
@@ -1127,6 +1166,25 @@ function dueChip() {
 }
 const taskMatches = i => { if (!taskFilter) return true; const c = cyc(i); if (!c || c.active) return false; return taskFilter === 'overdue' ? c.status === 'overdue' : c.status === 'todo'; };
 const taskList = () => items('task').filter(taskMatches);
+/* Add (itemId) or edit (o) a bonus on a task. Dates are optional: blank means no start or no end. */
+function taskBonusForm(itemId, o) {
+  const task = S.items.get(o ? o.itemId : itemId), x = o || {};
+  form(o ? `Edit bonus: ${task.title}` : `New bonus: ${task.title}`, [
+    { type: 'note', label: `${WRK()} can choose this when starting the task and earns the points on top of ${pts(task.points)} if you confirm the conditions were met. A task can have several bonuses.` },
+    { name: 'title', label: 'Bonus name', value: x.title || '', required: true },
+    { name: 'note', label: 'What else has to be done (the conditions)', type: 'textarea', value: x.note || '' },
+    { name: 'points', label: 'Extra points', type: 'number', value: x.points, required: true },
+    { name: 'from', label: 'First day (optional)', type: 'date', value: x.from || '' },
+    { name: 'to', label: 'Last day (optional, blank = no end)', type: 'date', value: x.to || '' },
+    { name: 'max', label: 'Most times it can be taken (0 = no limit)', type: 'number', value: x.max || 0, required: true }
+  ], f => {
+    if (!f.title.trim()) { alert('Give the bonus a name.'); return false; }
+    if (!(+f.points > 0)) { alert('Enter the extra points, more than 0.'); return false; }
+    if (f.from && f.to && f.to < f.from) { alert('The last day is before the first day.'); return false; }
+    if (!(Number.isInteger(+f.max) && +f.max >= 0)) { alert('Enter a whole number of times, or 0 for no limit.'); return false; }
+    emit('tbonus.set', { id: o ? o.id : uid(), itemId: o ? o.itemId : itemId, title: f.title.trim(), note: f.note.trim(), points: +f.points, from: f.from || '', to: f.to || '', max: +f.max, on: o ? o.on : true });
+  }, o ? 'Save' : 'Add');
+}
 function taskFilterBar() {
   const c = dueCounts(), b = (id, label, n) => `<button type="button" class="${taskFilter === id ? '' : 'quiet'}" aria-pressed="${taskFilter === id}" data-act="taskFilter" data-id="${id}">${label} (${n})</button>`;
   return `<div class="stack filters" role="group" aria-label="Show only">${b('upcoming', 'Upcoming', c.upcoming)}${b('overdue', 'Overdue', c.overdue)}</div>`;
@@ -1144,13 +1202,38 @@ function itemCard(i) {
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task && i.repeat !== 'adhoc' ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + (task && cyc(i) && !cyc(i).active && ['todo', 'overdue'].includes(cyc(i).status) ? btn('Skip', 'skip', i.id, 'quiet') : '') + (task && cyc(i) && cyc(i).status === 'skipped' ? btn('Required again', 'unskip', i.id, 'quiet') : '') + btn(task ? 'Bonus' : 'Discount', 'offer', i.id, 'quiet') + ((o || spent) ? btn(task ? 'End bonus' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task && i.repeat !== 'adhoc' ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + (task && cyc(i) && !cyc(i).active && ['todo', 'overdue'].includes(cyc(i).status) ? btn('Skip', 'skip', i.id, 'quiet') : '') + (task && cyc(i) && cyc(i).status === 'skipped' ? btn('Required again', 'unskip', i.id, 'quiet') : '') + (task ? btn('Add bonus', 'bonusAdd', i.id, 'quiet') : btn('Discount', 'offer', i.id, 'quiet')) + ((o || spent) ? btn(task ? 'End bonus' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Start task', 'take', i.id);
   else { const short = pr.points - odRoom(); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : (pr.points > freePts() ? '<span class="empty od-hint">Takes you into overdraft</span>' : '') + btn('Ask to buy', 'buy', i.id); }
+  const bonusHtml = task ? bonusBlock(i, owner) : '', star = task && L.bonusesFor(S, i, today()).length > 0;
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
-  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + (task ? cycleNote(i, cyc(i)) : '') + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '');
+  return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + bonusHtml + (task ? cycleNote(i, cyc(i)) : '') + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '', star);
+}
+/* Task bonuses on a card. The worker sees the ones open now, with their conditions; the owner sees every one with its controls. */
+function bonusWindow(o) { return o.from && o.to ? `${nice(o.from)} to ${nice(o.to)}` : o.to ? `until ${nice(o.to)}` : o.from ? `from ${nice(o.from)}` : 'always available'; }
+function bonusState(o) {
+  if (!o.on) return 'Off';
+  if (L.tbLeft(S, o) === 0) return 'Used up';
+  if (o.from && today() < o.from) return 'Not started';
+  if (o.to && today() > o.to) return 'Ended';
+  return 'Available';
+}
+const bonusOpen = new Set();   // owner: which task cards have their bonuses expanded, kept across redraws
+document.addEventListener('toggle', ev => { const d = ev.target; if (d && d.matches && d.matches('details.bonuses[data-item]')) { if (d.open) bonusOpen.add(d.dataset.item); else bonusOpen.delete(d.dataset.item); } }, true);
+function bonusBlock(i, owner) {
+  if (!owner) {
+    const live = L.bonusesFor(S, i, today());
+    return live.length ? `<details class="bonuses" open><summary>Bonus options (${live.length})</summary>${live.map(o => `<div class="bonus-row"><p class="offer">${esc(o.title)}: +${pts(o.points)} extra</p>${p(o.note)}<small>${esc(bonusWindow(o))}${o.max > 0 ? ` \u00b7 ${L.tbLeft(S, o)} of ${o.max} left` : ''}</small></div>`).join('')}</details>` : '';
+  }
+  const all = L.bonusAll(S, i.id);
+  if (!all.length) return '';
+  return `<details class="bonuses" data-item="${esc(i.id)}"${bonusOpen.has(i.id) ? ' open' : ''}><summary>Bonuses (${all.length})</summary>${all.map(o => {
+    const left = L.tbLeft(S, o);
+    return `<div class="bonus-row"><p class="offer">${esc(o.title)}: +${pts(o.points)} extra \u00b7 ${bonusState(o)}</p>${p(o.note)}<small>${esc(bonusWindow(o))}${o.max > 0 ? ` \u00b7 ${left} of ${o.max} left (${o.used} used)` : ' \u00b7 no limit'}</small>` +
+      `<div class="stack">${btn('Edit', 'bonusEdit', o.id, 'quiet')}${btn(o.on ? 'Make unavailable' : 'Make available', 'bonusToggle', o.id, 'quiet')}${o.max > 0 ? btn('Reset count', 'bonusReset', o.id, 'quiet') : ''}${btn('Delete', 'bonusDel', o.id, 'quiet')}</div></div>`;
+  }).join('')}</details>`;
 }
 /* A countdown for a task or reward with a duration. Both phones count down from the same start time. */
 function timerLine(x) {
@@ -1161,6 +1244,8 @@ function timerLine(x) {
   if (st === 'ended') return `<small>${dur(x)} timer finished ${esc(when(end))}</small>`;
   return `<small>${dur(x)} timer: ${x.mode === 'fixed' ? `starts at ${esc(x.fixedAt)} on the day` : 'not started yet'}</small>`;
 }
+/* Worker: a task they were given, with bonus options still open that they have not added. */
+const canAddBonus = j => { const it = j.taskId && S.items.get(j.taskId); return !!it && L.bonusesFor(S, it, today()).some(o => !(j.bonuses || []).some(b => b.id === o.id)); };
 const canStart = x => x.minutes > 0 && x.mode === 'worker' && !x.timer;
 /* Owner: a timer that has not started (or is waiting for its fixed time) can be started now. */
 const canBegin = x => x.minutes > 0 && ['idle', 'scheduled'].includes(L.timerStatus(x, new Date()));
@@ -1177,10 +1262,11 @@ function jobCard(j) {
   else if (owner && OPEN.includes(j.status)) a = (['accepted', 'redo'].includes(j.status) && canBegin(j) ? btn(`Start ${dur(j)} timer now`, 'beginTimer', j.id) : '') + btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
   else if (!owner && j.status === 'offered') a = btn('Start task', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
   else if (!owner && L.expired(j, new Date())) a = j.extension ? `<span class="empty">Extension to ${esc(when(j.extension))} requested</span>` : btn('Request extension', 'extend', j.id) + btn('Mark as failed', 'fail', j.id, 'quiet');
-  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + btn('Update progress', 'progress', j.id, 'quiet') + (canStart(j) ? btn(`Start ${dur(j)} timer`, 'startTimer', j.id) : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
+  else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + btn('Update progress', 'progress', j.id, 'quiet') + (canStart(j) ? btn(`Start ${dur(j)} timer`, 'startTimer', j.id) : '') + (canAddBonus(j) ? btn('Add bonus options', 'addBonus', j.id, 'quiet') : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
   if (owner && j.status === 'failed' && !j.penaltyDue && !j.resent) a = btn('Send again', 'resend', j.id, 'quiet');
   const value = j.status === 'done' ? `+${pts(j.award)}` : (j.points ? pts(j.points) : 'To be valued');
-  return card(j.title, value, (j.mandatory ? tag : '') + `<small>${label}${j.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(j.at)}</small>` + dueLine(j, j.sentAt) + (['offered', 'accepted', 'redo', 'submitted'].includes(j.status) ? timerLine(j) : '') + progressLine(j) + p(j.note) + (j.feedback ? p('Feedback: ' + j.feedback) : ''), a, j.mandatory && !['done', 'rejected', 'withdrawn', 'failed'].includes(j.status) ? 'mandatory' : '');
+  const bonusNote = (j.bonuses || []).map(b => { const r = (j.bonusResults || {})[b.id]; return `<p class="offer">${STAR}Bonus: ${esc(b.title)} (+${pts(b.points)} extra${j.status === 'done' && r ? (r.pct > 0 ? `, ${r.pct}% earned: ${pts(r.award)}` : ', not earned') : ''})</p>${p(b.note)}`; }).join('');
+  return card(j.title, value, (j.mandatory ? tag : '') + bonusNote + `<small>${label}${j.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(j.at)}</small>` + dueLine(j, j.sentAt) + (['offered', 'accepted', 'redo', 'submitted'].includes(j.status) ? timerLine(j) : '') + progressLine(j) + p(j.note) + (j.feedback ? p('Feedback: ' + j.feedback) : ''), a, j.mandatory && !['done', 'rejected', 'withdrawn', 'failed'].includes(j.status) ? 'mandatory' : '');
 }
 function buyCard(b) {
   const owner = db.role === 'owner';
@@ -1887,6 +1973,15 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 89, title: 'Several bonus options, rated by how much was done', items: [
+    ['new', 'worker', 'When you start a task you can tick several bonus options, not just one. On a task ' + OWN() + ' gave you, tap Add bonus options to add any that are open, so the extra work is seen when it is ranked.'],
+    ['new', 'owner', 'When you rank a task taken with bonus options, each one has its own percentage (100%, 90%, 75%, 50%, 25% or 0%), and that share of its extra points is added on its own history line. ' + WRK() + ' can also add open bonus options to a task you gave, and your phone accepts those by itself.'],
+  ] },
+  { v: 88, title: 'Bonus options on tasks', items: [
+    ['new', 'owner', 'A task can now have several bonuses (Add bonus on its card). Each has a name, the extra conditions, extra points, optional first and last days, a limit and its own on/off switch, and a small star shows on tasks with a bonus open. Make one unavailable or available, edit or delete it, and reset its count once the limit is reached. When you rank a task taken with a bonus you say whether its conditions were met, and the extra points are added on their own line.'],
+    ['change', 'owner', 'This replaces the single task Bonus button. A task bonus you set earlier keeps working until it ends.'],
+    ['new', 'worker', 'Tasks with a star have bonus options. When you start one you can choose the standard task or a bonus, with its extra conditions and points. The extra points only count if ' + OWN() + ' confirms the conditions were met when ranking it.'],
+  ] },
   { v: 87, title: 'Start a timer on demand', items: [
     ['new', 'owner', 'A task or reward with a timer now has a Start timer now button on its card for you, whether it starts when ' + WRK() + ' chooses or at a fixed time. Send an update so ' + WRK() + ' sees it running.'],
     ['new', 'worker', 'Your timer can now also be started by ' + OWN() + ', as well as by you or at its fixed time. It counts down as usual once it begins.'],

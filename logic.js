@@ -54,7 +54,7 @@
   /* What a worker may ASK for. Nothing here counts until the owner decides. The owner's phone decides some of these
      itself on import (starting or declining a task, progress notes, worker-started timers); only finishing, failing,
      giving up, purchases, extensions and early lifts wait for the owner. */
-  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'rule.break'];
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'job.bonus', 'rule.break'];
   const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
     !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
@@ -72,7 +72,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -119,7 +119,11 @@
     const made = (map, id) => { if (preview) map.get(id).waiting = true; };
     switch (e.type) {
       case 'job.accept':
-        if (!job) newJob(s, { ...d, due: '', mandatory: false, penalty: 0 }, e.at, 'accepted'); else if (is(job, 'offered')) Object.assign(job, { status: 'accepted', acceptedAt: e.at, at: e.at }); break;
+        if (!job) {
+          newJob(s, { ...d, due: '', mandatory: false, penalty: 0 }, e.at, 'accepted');
+          addBonuses(s, s.jobs.get(d.jobId), bonusIdsOf(d));
+        } else if (is(job, 'offered')) { Object.assign(job, { status: 'accepted', acceptedAt: e.at, at: e.at }); addBonuses(s, job, bonusIdsOf(d)); } break;
+      case 'job.bonus': if (is(job, 'accepted', 'redo')) addBonuses(s, job, bonusIdsOf(d)); break;   // the worker adds bonus options to a task they were given
       case 'job.log': if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0, sentAt: e.sent || e.at }, e.at, 'submitted'); made(s.jobs, d.jobId); } break;
       case 'job.decline': if (is(job, 'offered') && !job.mandatory) Object.assign(job, { status: 'declined', at: e.at }); break;
       case 'job.progress':
@@ -169,7 +173,8 @@
     const d = e.d, job = s.jobs.get(d.jobId), buy = s.buys.get(d.buyId);
     const item = s.items.get(d.taskId), free = !item || taskFree(s, item, e.at);
     switch (e.type) {
-      case 'job.accept': return job ? job.status === 'offered' : !!item && !item.archived && free;
+      case 'job.accept': { const ids = bonusIdsOf(d), it = job ? s.items.get(job.taskId) : item; return (job ? job.status === 'offered' : !!item && !item.archived && free) && (!ids.length || (!!it && bonusOk(s, it, ids, e.at, job))); }
+      case 'job.bonus': { const ids = bonusIdsOf(d), it = job && s.items.get(job.taskId); return is(job, 'accepted', 'redo') && !!it && ids.length > 0 && bonusOk(s, it, ids, e.at, job); }
       case 'job.log': return !job && (free || (!!item && item.repeat === 'adhoc'));
       case 'job.decline': return is(job, 'offered') && !job.mandatory;
       case 'job.drop': return is(job, 'accepted', 'redo') && !job.mandatory;
@@ -322,6 +327,10 @@
         case 'rule.save': { const ids = k => [...new Set((Array.isArray(d[k]) ? d[k] : k === 'fineIds' && d.fineId ? [d.fineId] : []).map(str).filter(Boolean))].slice(0, 100); const fineIds = ids('fineIds'); s.rules.set(d.id, { id: str(d.id), fineId: fineIds[0] || '', fineIds, restrIds: ids('restrIds'), taskIds: ids('taskIds'), warn: Math.max(0, num(d.warn)), warnR: !!d.warnR, themeId: str(d.themeId), title: str(d.title), text: String(d.text == null ? '' : d.text).slice(0, 5000), deleted: !!d.deleted, at: e.at }); break; }
         case 'offer.set': s.offers.set(d.itemId, { points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to), max: Math.max(0, Math.floor(num(d.max))), used: 0 }); break;
         case 'offer.clear': s.offers.delete(d.itemId); break;
+        // extra points on a task, with conditions: several per task, each with its own window, limit and switch
+        case 'tbonus.set': { const old = s.tbonus.get(str(d.id)); s.tbonus.set(str(d.id), { id: str(d.id), itemId: str(d.itemId), title: str(d.title).slice(0, 120), note: str(d.note).slice(0, 1000), points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to), max: Math.max(0, Math.floor(num(d.max))), on: d.on !== false, used: old ? old.used : 0, deleted: false }); break; }
+        case 'tbonus.del': { const o = s.tbonus.get(str(d.id)); if (o) o.deleted = true; break; }
+        case 'tbonus.reset': { const o = s.tbonus.get(str(d.id)); if (o) o.used = Math.max(0, Math.floor(num(d.used))); break; }
         case 'reward.hold': s.holds.set(d.itemId, { from: e.at, until: str(d.until) }); break;
         case 'reward.release': s.holds.delete(d.itemId); break;
         case 'penalty.mode': {
@@ -372,6 +381,16 @@
             set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback), noPoints: stop ? stop.title : '' });
             post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)${stop ? ` \u2013 no points: ${stop.title}` : ''}`);
             useBonus(s, job);
+            // each bonus taken is ranked on its own: the owner says how much of its conditions were met (0 to 100%), and that share of its points is added on its own line
+            const results = {};
+            for (const b of job.bonuses || []) {
+              const raw = d.bonusPct && typeof d.bonusPct === 'object' ? d.bonusPct[b.id] : (d.bonusMet === true ? 100 : 0);
+              const pct = Math.max(0, Math.min(100, Math.round(num(raw)))), extra = stop ? 0 : Math.round(b.points * pct / 100), o = s.tbonus.get(b.id);
+              results[b.id] = { pct, award: extra };
+              if (extra) post(s, e.at, extra, `Bonus: ${b.title}${pct < 100 ? ` (${pct}% of ${b.points} pts)` : ''} (${job.title})`);
+              if (o && pct > 0) o.used++;
+            }
+            if (job.bonuses && job.bonuses.length) set(job, { bonusResults: results, bonusMet: Object.values(results).some(r => r.pct > 0) });
             // a restriction given along with tasks ends when the owner has confirmed every one of them as done
             for (const r of s.restrs.values()) if (r.untilJobs && r.untilJobs.includes(job.id) && !r.endedAt && r.untilJobs.every(id => { const j = s.jobs.get(id); return j && j.status === 'done'; })) { r.endedAt = e.at; r.taskDone = true; }
           } break;
@@ -414,6 +433,21 @@
     if (!o || !(o.max > 0)) return null;
     return Math.max(0, o.max - o.used - (item.kind === 'task' ? heldBonus(state, item, o) : 0));
   }
+  /* Task bonuses: extra points for doing a task with added conditions. One taken and still open is held against its limit;
+     one counts as used once the owner ranks the task with the conditions met. */
+  const tbHeld = (state, o) => [...state.jobs.values()].filter(j => (j.bonuses || []).some(b => b.id === o.id) && TAKEN.includes(j.status)).length;
+  const tbLeft = (state, o) => (o.max > 0 ? Math.max(0, o.max - o.used - tbHeld(state, o)) : null);
+  const tbOpen = (state, o, today) => !!o && !o.deleted && o.on && (!o.from || o.from <= today) && (!o.to || today <= o.to) && tbLeft(state, o) !== 0;
+  const bonusIdsOf = d => [...new Set([...(Array.isArray(d.bonusIds) ? d.bonusIds : []), ...(d.bonusId ? [d.bonusId] : [])].map(str).filter(Boolean))];
+  /* Attach bonus options to a job: only ones that exist for its own task, once each. */
+  function addBonuses(s, job, ids) {
+    if (!job || !job.taskId) return;
+    job.bonuses = job.bonuses || [];
+    for (const id of ids) { const o = s.tbonus.get(id); if (o && !o.deleted && o.itemId === job.taskId && !job.bonuses.some(b => b.id === id)) job.bonuses.push({ id: o.id, title: o.title, note: o.note, points: o.points }); }
+  }
+  const bonusOk = (s, item, ids, at, job) => ids.every(id => bonusesFor(s, item, day(new Date(at))).some(o => o.id === id) && !((job && job.bonuses) || []).some(b => b.id === id));
+  const bonusAll = (state, itemId) => [...state.tbonus.values()].filter(o => o.itemId === itemId && !o.deleted);
+  const bonusesFor = (state, item, today) => bonusAll(state, item.id).filter(o => tbOpen(state, o, today));
   function price(state, item, today) {
     const o = state.offers.get(item.id);
     const live = offerOpen(o, today) && (item.kind !== 'task' || offerLeft(state, item) !== 0);
@@ -460,6 +494,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
+  const api = { tbLeft, tbOpen, bonusAll, bonusesFor, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
