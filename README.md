@@ -228,6 +228,13 @@ A restriction takes no points. It asks the worker to do, or not do, something fo
 - **Lifting early:** the worker taps **Ask to lift early** and offers either points or a different restriction in words, with its own end time. It arrives in your Inbox. **Approve** ends the restriction (and takes the points, or starts the new one-off restriction). **Amend** lets you change the points, the wording or the end time first. **Turn down** changes nothing and tells the worker, with your reason.
 - While any restriction is active, a padlock with the number of active restrictions shows in the header bar on both phones. Tap it to open the Restrictions tab. Scheduled ones that have not started are not counted. The pill is bright red with a white padlock and number and a white outline, so it is easy to spot.
 
+## Reward discounts
+- On a reward's card, **Add discount** gives it a discount option: a name, details, points off or a percentage off the price, optional first and last days (blank for no start or no end) and the most times it can be used (0 = no limit). A reward can have several. Each can be edited, switched on or off (**Make unavailable** / **Make available**), deleted, or have its count reset with **Reset count**.
+- A small star beside the reward's name, on both phones, means a discount is open now.
+- When the worker taps **Ask to buy** on a reward with open discounts, they tick any number (or none). They add together: each takes off its own points, or its percentage of the price (rounded to a whole point, halves up), and the price never goes below 0. The cost is worked out by the owner's phone from the ticked options, so a worker phone cannot name a lower price. Your Inbox shows the discounts and the price.
+- A discount waiting on a purchase is held against its limit; it counts as used once the purchase is approved. A cancelled or declined request frees its place. If you change the price by hand (**Amend**), none of the discounts are used for that purchase.
+- A reward's older single-price discount (set before this) keeps working and shows as before; discount options stack on top of it. It can no longer be started from the card.
+
 ## Task bonuses
 - On a task's card, **Add bonus** gives it a bonus option: a name, what else has to be done (the conditions), the extra points, optional first and last days (leave them blank for no start or no end), and the most times it can be taken (0 means no limit). A task can have several, each with its own settings.
 - A star beside the task's name, on both phones, means a bonus is open now. The worker sees each open option with its conditions and points.

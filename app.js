@@ -89,7 +89,7 @@ const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
 /* What the worker may receive is an allow-list: a new kind of event stays with the owner until someone decides it is shared.
    Every event type must be in exactly one of PRIVATE, SHARED or the worker's requests (tests/hardening.js checks it). */
 const SHARED = ['adjust', 'buy.approve', 'buy.counter', 'buy.decline', 'buy.fulfil', 'decide', 'item.again', 'item.save', 'timer.begin', 'item.skip', 'item.unskip', 'job.grade', 'job.offer', 'job.penalty', 'job.redo', 'job.reject', 'job.terms',
-  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'loan.pay', 'loan.setup', 'save.close', 'save.pay', 'save.type', 'save.typedel', 'save.until', 'setup', 'theme.save', 'workerpin.set'];
+  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'rdisc.del', 'rdisc.reset', 'rdisc.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'loan.pay', 'loan.setup', 'save.close', 'save.pay', 'save.type', 'save.typedel', 'save.until', 'setup', 'theme.save', 'workerpin.set'];
 const shared = e => SHARED.includes(e.type);
 /* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
 function sharedEvents(events, now = new Date()) {
@@ -112,7 +112,7 @@ const buys = (...st) => [...S.buys.values()].filter(b => st.includes(b.status)).
 let appVersion = '';
 const btn = (label, act, id, cls = '') => `<button type="button" class="${cls}" data-act="${act}" data-id="${esc(id || '')}">${esc(label)}</button>`;
 const STAR = '<svg class="star" viewBox="0 0 24 24" width="18" height="18" role="img" aria-label="Bonus options available"><title>Bonus options available</title><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3 6.1 20.6l1.3-6.6L2.5 9.4l6.6-.8z" fill="currentColor"/></svg>';
-const card = (title, badge, body, actions = '', cls = '', star = false) => `<article class="${cls}"><div class="row"><h3>${esc(title)}${star ? STAR : ''}</h3>${badge ? `<b class="badge">${esc(badge)}</b>` : ''}</div>${body}${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
+const card = (title, badge, body, actions = '', cls = '', star = false) => `<article class="${cls}"><div class="row"><h3>${esc(title)}${star === 'discount' ? STAR.replace(/Bonus options available/g, 'Discount options available') : star ? STAR : ''}</h3>${badge ? `<b class="badge">${esc(badge)}</b>` : ''}</div>${body}${actions ? `<div class="actions">${actions}</div>` : ''}</article>`;
 const p = t => (t ? `<p>${esc(t)}</p>` : '');
 const section = (title, list, empty) => `<h2>${title}</h2>${list.length ? list.join('') : `<p class="empty">${empty}</p>`}`;
 
@@ -899,6 +899,17 @@ const acts = {
       ask('save.out', { accountId: id, amount: amt });
     }, 'Take out');
   },
+  discAdd: id => rewardDiscountForm(id),
+  discEdit: id => rewardDiscountForm('', S.rdisc.get(id)),
+  discToggle: id => { const o = S.rdisc.get(id); if (o) emit('rdisc.set', { ...o, on: !o.on }); },
+  discDel: id => { const o = S.rdisc.get(id); if (o && confirm(`Delete the discount "${o.title}"? Purchases already asked for with it keep it.`)) emit('rdisc.del', { id }); },
+  discReset: id => {
+    const o = S.rdisc.get(id); if (!o) return;
+    form(`Count: ${o.title}`, [
+      { type: 'note', label: `It has been used ${o.used} of ${o.max} times. Set the count (0 starts again), or change the most allowed on Edit. Purchases waiting for a decision still count.` },
+      { name: 'used', label: 'Times used', type: 'number', value: o.used, required: true }
+    ], f => { if (!(Number.isInteger(+f.used) && +f.used >= 0)) { alert('Enter a whole number, 0 or more.'); return false; } emit('rdisc.reset', { id, used: +f.used }); }, 'Set');
+  },
   bonusAdd: id => taskBonusForm(id),
   bonusEdit: id => taskBonusForm('', S.tbonus.get(id)),
   bonusToggle: id => { const o = S.tbonus.get(id); if (o) emit('tbonus.set', { ...o, on: !o.on }); },
@@ -969,7 +980,7 @@ const acts = {
     const r = queued(id);
     if (r.type === 'buy.agree' && !ownerOdOk(S.buys.get(r.d.buyId).cost)) return;
     if (r.type === 'buy.request') {
-      if (!ownerOdOk(+r.d.cost)) return;
+      if (!ownerOdOk(buyCostOf(r.d))) return;
       decide(r, true); return emit('buy.approve', { buyId: r.d.buyId });
     }
     if (r.type === 'job.extend' && !(new Date(r.d.due) > new Date())) return alert('The date asked for has already passed. Use Change date.');
@@ -983,10 +994,10 @@ const acts = {
     const r = queued(id);
     form('Amend request', [
       { name: 'title', label: 'Reward', value: r.d.title, required: true },
-      { name: 'cost', label: 'Price in points (a new price goes to ' + WRK() + ' to accept)', type: 'number', value: r.d.cost, required: true },
+      { name: 'cost', label: 'Price in points (a new price goes to ' + WRK() + ' to accept)', type: 'number', value: buyCostOf(r.d), required: true },
       { name: 'reason', label: 'Message (optional)', type: 'textarea' }
     ], f => {
-      const changed = +f.cost !== +r.d.cost;
+      const changed = +f.cost !== buyCostOf(r.d);
       if (!changed && !ownerOdOk(+f.cost)) return false;
       decide(r, true, { d: { title: f.title.trim() } });
       emit(changed ? 'buy.counter' : 'buy.approve', { buyId: r.d.buyId, cost: +f.cost, reason: f.reason });
@@ -1162,22 +1173,32 @@ const acts = {
      pick one. Taking it on is the same step as Start task. Points arrive once the owner has ranked the work. */
   earn: id => {
     if (!rewardsOpen()) return;
-    const r = S.items.get(id), cost = L.price(S, r, today()).points, short = cost - odRoom();
+    const r = S.items.get(id), cost = lowestCost(r), short = cost - odRoom();
     if (short <= 0) { alert('You have enough points for that now.'); return render(); }
     const open = items('task').filter(t => L.taskFree(S, t, new Date())).map(t => ({ t, pts: L.price(S, t, today()).points }));
     if (!open.length) return alert('There are no tasks to take on right now.');
     // tasks that cover it on their own first (the smallest that does), then the rest, biggest first
     open.sort((a, b) => (b.pts >= short) - (a.pts >= short) || (b.pts >= short ? a.pts - b.pts : b.pts - a.pts) || a.t.title.localeCompare(b.t.title));
     form(`Earn points for ${r.title}`, [
-      { type: 'note', label: `You need ${pts(short)} more (${r.title} costs ${pts(cost)}; you have ${pts(S.balance - S.reserved)} free). Points arrive once ${OWN()} has ranked the work, so it may take more than one task.` },
+      { type: 'note', label: `You need ${pts(short)} more (${r.title} costs ${pts(cost)}${L.discountsFor(S, r, today()).length ? ' with every discount' : ''}; you have ${pts(S.balance - S.reserved)} free). Points arrive once ${OWN()} has ranked the work, so it may take more than one task.` },
       { name: 'task', label: 'Choose a task to take on', type: 'radios', options: open.slice(0, 20).map(({ t, pts: p }) => [t.id, t.title, p >= short ? 'Enough on its own' : '', `+${pts(p)} \u00b7 ${freq(t) || 'One-off'}${t.secs ? ' \u00b7 timer ' + dur(t) : ''}${t.details ? ' \u00b7 ' + t.details.slice(0, 80) : ''}`]) }
     ], f => { if (!L.taskFree(S, S.items.get(f.task), new Date())) { alert('That task has just been taken.'); return false; } acts.take(f.task); }, 'Start task');
   },
   buy: id => {
     if (!rewardsOpen()) return;
     if (L.held(S, id, new Date())) { alert('That reward is unavailable for now.'); return render(); }
-    const i = S.items.get(id), cost = L.price(S, i, today()).points, what = `Ask to buy "${i.title}" for ${pts(cost)}?`;
-    if (cost > freePts() ? workerOdOk(cost, what) : confirm(what)) ask('buy.request', { buyId: uid(), rewardId: id, title: i.title, cost });
+    const i = S.items.get(id), live = L.discountsFor(S, i, today());
+    const go = ids => {
+      const r = L.discountCost(S, i, ids, today()), cost = r.cost;
+      const what = `Ask to buy "${i.title}" for ${pts(cost)}${r.list.length ? ` (${pts(r.base)} less ${r.list.map(x => `${x.title} ${pts(x.off)}`).join(' and ')})` : ''}?`;
+      if (cost > freePts() ? workerOdOk(cost, what) : confirm(what)) ask('buy.request', { buyId: uid(), rewardId: id, title: i.title, cost, ...(r.list.length ? { discountIds: r.list.map(x => x.id) } : {}) });
+    };
+    if (!live.length) return go([]);
+    const base = L.price(S, i, today()).points;
+    form(`Buy: ${i.title}`, [
+      { type: 'note', label: `It costs ${pts(base)}. Tick any discounts you want to use, one or several: they add together, and the price is worked out by ${OWN()}'s phone. With none ticked you pay ${pts(base)}.` },
+      { name: 'discounts', label: 'Discounts (tick any)', type: 'checks', value: [], options: live.map(o => [o.id, `${o.title}: ${discText(o, base)}${o.note ? '. ' + o.note : ''}`]) }
+    ], f => { go(f.discounts || []); }, 'Continue');
   },
   wish: () => rewardsOpen() && form('Request something else', [
     { name: 'title', label: 'What would you like?', required: true },
@@ -1304,14 +1325,61 @@ function itemCard(i) {
   const hold = task ? null : L.held(S, i.id, new Date());
   const away = hold ? `<p class="offer">Unavailable until ${when(hold.until)}</p>` : '';
   let actions;
-  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task && i.repeat !== 'adhoc' ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + (task && cyc(i) && !cyc(i).active && ['todo', 'overdue'].includes(cyc(i).status) ? btn('Skip', 'skip', i.id, 'quiet') : '') + (task && cyc(i) && cyc(i).status === 'skipped' ? btn('Required again', 'unskip', i.id, 'quiet') : '') + (task ? btn('Add bonus', 'bonusAdd', i.id, 'quiet') : btn('Discount', 'offer', i.id, 'quiet')) + ((o || spent) ? btn(task ? 'End bonus' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
+  if (owner) actions = (task && free ? btn('Assign', 'assign', i.id) : '') + (task && (free || i.repeat === 'adhoc') ? btn('Log as done', 'logDone', i.id) : '') + (task && i.repeat !== 'adhoc' ? btn('Missed', 'missed', i.id, 'quiet') : '') + (task && (cyc(i) || {}).count > 0 ? btn('Do this again', 'again', i.id, 'quiet') : '') + (task && cyc(i) && !cyc(i).active && ['todo', 'overdue'].includes(cyc(i).status) ? btn('Skip', 'skip', i.id, 'quiet') : '') + (task && cyc(i) && cyc(i).status === 'skipped' ? btn('Required again', 'unskip', i.id, 'quiet') : '') + (task ? btn('Add bonus', 'bonusAdd', i.id, 'quiet') : btn('Add discount', 'discAdd', i.id, 'quiet')) + ((o || spent) ? btn(task ? 'End bonus' : 'End discount', 'endOffer', i.id, 'quiet') : '') + btn('Edit', 'edit', i.id, 'quiet') + (task ? btn('Duplicate', 'dupItem', i.id, 'quiet') : '') + btn('Remove', 'archive', i.id, 'quiet') + (task ? '' : btn(hold ? 'Change return time' : 'Make unavailable', 'hold', i.id, 'quiet') + (hold ? btn('Make available now', 'release', i.id, 'quiet') : ''));
   else if (hold) actions = '';
   else if (!free) actions = `<span class="empty">${task ? 'Already taken for now' : 'Already requested'}</span>`;
   else if (task) actions = btn('Start task', 'take', i.id);
-  else { const short = pr.points - odRoom(); actions = short > 0 ? `<span class="empty">${pts(short)} more needed</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : (pr.points > freePts() ? '<span class="empty od-hint">Takes you into overdraft</span>' : '') + btn('Ask to buy', 'buy', i.id); }
-  const bonusHtml = task ? bonusBlock(i, owner) : '', star = task && L.bonusesFor(S, i, today()).length > 0;
+  else { const low = lowestCost(i), short = low - odRoom(); actions = short > 0 ? `<span class="empty">${pts(short)} more needed${low < pr.points ? ' even with every discount' : ''}</span>` + btn('Find tasks to earn it', 'earn', i.id, 'quiet') : (low > freePts() ? '<span class="empty od-hint">Takes you into overdraft</span>' : '') + btn('Ask to buy', 'buy', i.id); }
+  const bonusHtml = task ? bonusBlock(i, owner) : discBlock(i, owner), star = task ? L.bonusesFor(S, i, today()).length > 0 : (L.discountsFor(S, i, today()).length > 0 ? 'discount' : false);
   const length = i.minutes ? `<small>Timer: ${dur(i)}, ${i.mode === 'fixed' ? `starts at ${esc(i.fixedAt)}` : owner ? `${esc(S.workerName)} chooses when to start` : 'you choose when to start'}</small>` : '';
   return card(i.title, (task ? '+' : '') + pts(pr.points), away + offer + bonusHtml + (task ? cycleNote(i, cyc(i)) : '') + p(i.details) + `<small>${repeat}</small>` + length, actions, hold ? 'unavailable' : '', star);
+}
+/* Reward discount options: points off or a percentage off, ticked by the worker when asking to buy, added together. */
+const discText = (o, base) => (o.kind === 'percent' ? `${o.value}% off (${pts(L.rdOff(o, base))})` : `${pts(o.value)} off`);
+/* What a purchase request costs: when discounts are ticked, the cost this phone works out, never the one the other phone names. */
+const buyCostOf = d => { const it = S.items.get(d.rewardId); return it && Array.isArray(d.discountIds) && d.discountIds.length ? L.discountCost(S, it, d.discountIds, L.day(new Date())).cost : +d.cost; };
+const lowestCost = i => L.discountCost(S, i, L.discountsFor(S, i, today()).map(o => o.id), today()).cost;
+function discState(o) {
+  if (!o.on) return 'Off';
+  if (L.rdLeft(S, o) === 0) return 'Used up';
+  if (o.from && today() < o.from) return 'Not started';
+  if (o.to && today() > o.to) return 'Ended';
+  return 'Available';
+}
+function discBlock(i, owner) {
+  const base = L.price(S, i, today()).points;
+  if (!owner) {
+    const live = L.discountsFor(S, i, today());
+    return live.length ? `<details class="bonuses" open><summary>Discount options (${live.length})</summary>${live.map(o => `<div class="bonus-row"><p class="offer">${esc(o.title)}: ${esc(discText(o, base))}</p>${p(o.note)}<small>${esc(bonusWindow(o))}${o.max > 0 ? ` \u00b7 ${L.rdLeft(S, o)} of ${o.max} left` : ''}</small></div>`).join('')}</details><small>Tick any when you ask to buy; they add together.</small>` : '';
+  }
+  const all = L.discountAll(S, i.id);
+  if (!all.length) return '';
+  return `<details class="bonuses" data-item="${esc(i.id)}"${bonusOpen.has(i.id) ? ' open' : ''}><summary>Discounts (${all.length})</summary>${all.map(o => {
+    const left = L.rdLeft(S, o);
+    return `<div class="bonus-row"><p class="offer">${esc(o.title)}: ${esc(discText(o, base))} \u00b7 ${discState(o)}</p>${p(o.note)}<small>${esc(bonusWindow(o))}${o.max > 0 ? ` \u00b7 ${left} of ${o.max} left (${o.used} used)` : ' \u00b7 no limit'}</small>` +
+      `<div class="stack">${btn('Edit', 'discEdit', o.id, 'quiet')}${btn(o.on ? 'Make unavailable' : 'Make available', 'discToggle', o.id, 'quiet')}${o.max > 0 ? btn('Reset count', 'discReset', o.id, 'quiet') : ''}${btn('Delete', 'discDel', o.id, 'quiet')}</div></div>`;
+  }).join('')}</details>`;
+}
+/* Add (itemId) or edit (o) a discount option on a reward. Dates are optional: blank means no start or no end. */
+function rewardDiscountForm(itemId, o) {
+  const r = S.items.get(o ? o.itemId : itemId), x = o || {};
+  form(o ? `Edit discount: ${r.title}` : `New discount: ${r.title}`, [
+    { type: 'note', label: `${WRK()} can tick this when asking to buy ${r.title} (normally ${pts(r.points)}). Discounts add together, and the price never goes below 0. A reward can have several.` },
+    { name: 'title', label: 'Discount name', value: x.title || '', required: true },
+    { name: 'note', label: 'Details (optional)', type: 'textarea', value: x.note || '' },
+    { name: 'kind', label: 'Takes off', type: 'select', value: x.kind || 'points', options: [['points', 'A number of points'], ['percent', 'A percentage of the price']] },
+    { name: 'value', label: 'Amount (points, or percent from 1 to 100)', type: 'number', value: x.value, required: true },
+    { name: 'from', label: 'First day (optional)', type: 'date', value: x.from || '' },
+    { name: 'to', label: 'Last day (optional, blank = no end)', type: 'date', value: x.to || '' },
+    { name: 'max', label: 'Most times it can be used (0 = no limit)', type: 'number', value: x.max || 0, required: true }
+  ], f => {
+    if (!f.title.trim()) { alert('Give the discount a name.'); return false; }
+    if (!(Number.isInteger(+f.value) && +f.value > 0)) { alert('Enter a whole number more than 0.'); return false; }
+    if (f.kind === 'percent' && +f.value > 100) { alert('A percentage can be at most 100.'); return false; }
+    if (f.from && f.to && f.to < f.from) { alert('The last day is before the first day.'); return false; }
+    if (!(Number.isInteger(+f.max) && +f.max >= 0)) { alert('Enter a whole number of times, or 0 for no limit.'); return false; }
+    emit('rdisc.set', { id: o ? o.id : uid(), itemId: o ? o.itemId : itemId, title: f.title.trim(), note: f.note.trim(), kind: f.kind, value: +f.value, from: f.from || '', to: f.to || '', max: +f.max, on: o ? o.on : true });
+  }, o ? 'Save' : 'Add');
 }
 /* Task bonuses on a card. The worker sees the ones open now, with their conditions; the owner sees every one with its controls. */
 function bonusWindow(o) { return o.from && o.to ? `${nice(o.from)} to ${nice(o.to)}` : o.to ? `until ${nice(o.to)}` : o.from ? `from ${nice(o.from)}` : 'always available'; }
@@ -1379,7 +1447,7 @@ function buyCard(b) {
   else if (!owner && b.status === 'pending') a = btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${dur(b)} timer`, 'startTimer', b.id);
   else if (owner && ['approved', 'delivered'].includes(b.status) && canBegin(b)) a = btn(`Start ${dur(b)} timer now`, 'beginTimer', b.id);
-  return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(b.at)}</small>` + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
+  return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(b.at)}</small>` + ((b.discounts || []).length ? `<p class="offer">Discounts: ${b.discounts.map(x => `${esc(x.title)} (${pts(x.off)} off)`).join(', ')} (was ${pts(b.base)})</p>` : '') + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
 }
 /* Owner only: a line can be hidden from the list with the closed eye. That only hides the line, the points stay.
    "Show hidden" brings hidden lines back for a look, each with an open eye that unhides it. */
@@ -1451,11 +1519,13 @@ function requestCard(r, n) {
   const earlier = !ok && db.queue.slice(0, n).some(q => (d.jobId && q.d.jobId === d.jobId) || (d.buyId && q.d.buyId === d.buyId) || (d.taskId && q.d.taskId === d.taskId));
   const item = S.items.get(d.taskId || d.rewardId), now = item ? L.price(S, item, L.day(new Date(r.at))).points : null;
   let value = '', body = `<small>Asked ${nice(r.at)}</small>` + p(d.note), a;
-  if (r.type === 'buy.request') value = pts(+d.cost || 0);
+  const dc = r.type === 'buy.request' && item && Array.isArray(d.discountIds) && d.discountIds.length ? L.discountCost(S, item, d.discountIds, L.day(new Date())) : null;
+  if (r.type === 'buy.request') value = pts(dc ? dc.cost : +d.cost || 0);
+  if (dc) body += `<p class="offer">Discounts: ${dc.list.map(x => `${esc(x.title)} (${pts(x.off)} off)`).join(', ') || 'none are open now'} (price ${pts(dc.base)})</p>`;
   if (r.type === 'loan.request') { value = pts(+d.amount || 0); body += p(`Wants to borrow ${pts(+d.amount || 0)}. ${loanTermsText(S.loanSetup)}. Interest starts at the next 8am after you approve.`); }
   else if (r.type === 'job.log' || r.type === 'item.suggest' || (r.type === 'job.accept' && d.taskId)) value = pts(+d.points || 0);
-  if (value && now !== null && now !== +(d.cost ?? d.points)) body += `<p class="offer">Your list says ${pts(now)}. Check before approving.</p>`;
-  if (ok && r.type === 'buy.request') body += odNotice(+d.cost || 0);
+  if (value && now !== null && !dc && now !== +(d.cost ?? d.points)) body += `<p class="offer">Your list says ${pts(now)}. Check before approving.</p>`;
+  if (ok && r.type === 'buy.request') body += odNotice(dc ? dc.cost : +d.cost || 0);
   if (ok && r.type === 'buy.agree' && S.buys.get(d.buyId)) body += odNotice(S.buys.get(d.buyId).cost);
   if (r.type === 'item.suggest') body += p(d.details) + p('How often: ' + (howOften[d.repeat] || 'One-off'));
   if (r.type === 'job.extend') body += p('Wants until ' + when(d.due));
@@ -2144,6 +2214,10 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 92, title: 'Several discounts on a reward', items: [
+    ['new', 'owner', 'On a reward, Add discount gives it a discount option: a name, details, points off or a percentage off, optional first and last days, and the most times it can be used (0 = no limit). A reward can have several, each switched on or off, edited, deleted or reset on its own. ' + WRK() + ' can tick any number when asking to buy and they add together (never below 0); your phone works out the price. A discount counts as used once you approve the purchase, and is held against its limit while one waits. A price you change by hand uses none of them. The old single Discount button is replaced; one you already set keeps working.'],
+    ['new', 'worker', 'A reward with discount options shows a small star. When you ask to buy it, tick any discounts you want to use: they add together, and ' + OWN() + '\'s phone works out the price you pay. The Rewards list shows what each one takes off, when it is available and how many uses are left.'],
+  ] },
   { v: 91, title: 'Loans', items: [
     ['new', 'owner', 'Turn on loans on the Points tab and set the daily interest (fixed points, or a percentage of what is owed, rounded up). ' + WRK() + ' asks for an amount; you approve it, change the amount or decline it in the Inbox. Your phone records the interest each day at 8am; a change to the set-up applies to new loans only.'],
     ['new', 'worker', 'You can ask ' + OWN() + ' for a loan on the Points tab, one at a time. Once approved the points are added to your balance. Interest is added to what you owe each day at 8am from the next morning, and you can pay back any amount whenever you like.'],

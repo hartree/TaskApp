@@ -72,7 +72,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), saveTypes: new Map(), savings: new Map(), loanSetup: { on: false, kind: 'fixed', value: 0 }, loans: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), rdisc: new Map(), saveTypes: new Map(), savings: new Map(), loanSetup: { on: false, kind: 'fixed', value: 0 }, loans: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -174,7 +174,7 @@
         if (job && OPEN.includes(job.status)) set(job, preview ? { extension: str(d.due) } : { due: str(d.due), fined: undefined }); break;
       case 'job.fail': if (job && OPEN.includes(job.status)) set(job, { status: 'failed', note: str(d.note) }); break;
       case 'buy.request':
-        if (!buy) { s.buys.set(d.buyId, { ...timing(s.items.get(d.rewardId)), timer: null, approvedAt: '', id: str(d.buyId), rewardId: d.rewardId ? str(d.rewardId) : null, title: str(d.title), cost: Math.max(0, num(d.cost)), status: 'pending', at: e.at }); made(s.buys, d.buyId); } break;
+        if (!buy) { s.buys.set(d.buyId, { ...timing(s.items.get(d.rewardId)), timer: null, approvedAt: '', id: str(d.buyId), rewardId: d.rewardId ? str(d.rewardId) : null, title: str(d.title), cost: Math.max(0, num(d.cost)), status: 'pending', at: e.at }); made(s.buys, d.buyId); const nb = s.buys.get(d.buyId), it0 = s.items.get(d.rewardId), ids0 = discountIdsOf(d); nb.base = nb.cost; nb.discounts = []; if (it0 && ids0.length) { const r0 = discountCost(s, it0, ids0, day(new Date(e.at))); Object.assign(nb, { base: r0.base, cost: r0.cost, discounts: r0.list }); } } break;
       case 'buy.cancel': if (is(buy, 'pending', 'countered')) set(buy, { status: 'cancelled' }); break;
       case 'item.start': {
         const x = job || buy;
@@ -193,7 +193,7 @@
       case 'buy.agree':
         if (is(buy, 'countered')) {
           if (preview) set(buy, { agreeing: true });
-          else { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); useDiscount(s, buy, e.at); }
+          else { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, boughtText(buy)); useDiscount(s, buy, e.at); }
         } break;
     }
   }
@@ -218,7 +218,7 @@
       case 'job.submit': return is(job, 'accepted', 'redo') && !expired(job, e.at);
       case 'job.extend': return expired(job, e.at) && new Date(d.due) > new Date(e.at);
       case 'job.fail': return expired(job, e.at);
-      case 'buy.request': { const r = s.items.get(d.rewardId); return !buy && !locked(s, e.at) && !buyBlock(s, e.at) && (!d.rewardId || (!!r && !r.archived && rewardFree(s, r) && !held(s, d.rewardId, e.at))); }
+      case 'buy.request': { const r = s.items.get(d.rewardId); return !buy && !locked(s, e.at) && !buyBlock(s, e.at) && (!d.rewardId || (!!r && !r.archived && rewardFree(s, r) && !held(s, d.rewardId, e.at))) && discountsOk(s, r, d, e.at); }
       case 'buy.cancel': return is(buy, 'pending', 'countered');
       case 'buy.agree': return is(buy, 'countered') && !locked(s, e.at) && !buyBlock(s, e.at);
       case 'item.suggest': return true;
@@ -446,6 +446,9 @@
         case 'offer.clear': s.offers.delete(d.itemId); break;
         // extra points on a task, with conditions: several per task, each with its own window, limit and switch
         case 'tbonus.set': { const old = s.tbonus.get(str(d.id)); s.tbonus.set(str(d.id), { id: str(d.id), itemId: str(d.itemId), title: str(d.title).slice(0, 120), note: str(d.note).slice(0, 1000), points: Math.max(0, num(d.points)), from: str(d.from), to: str(d.to), max: Math.max(0, Math.floor(num(d.max))), on: d.on !== false, used: old ? old.used : 0, deleted: false }); break; }
+        case 'rdisc.set': { const old = s.rdisc.get(str(d.id)), pct = d.kind === 'percent'; s.rdisc.set(str(d.id), { id: str(d.id), itemId: str(d.itemId), title: str(d.title).slice(0, 120), note: str(d.note).slice(0, 1000), kind: pct ? 'percent' : 'points', value: pct ? Math.max(1, Math.min(100, Math.round(num(d.value)))) : Math.max(0, Math.round(num(d.value))), from: str(d.from), to: str(d.to), max: Math.max(0, Math.floor(num(d.max))), on: d.on !== false, used: old ? old.used : 0, deleted: false }); break; }
+        case 'rdisc.del': { const o = s.rdisc.get(str(d.id)); if (o) o.deleted = true; break; }
+        case 'rdisc.reset': { const o = s.rdisc.get(str(d.id)); if (o) o.used = Math.max(0, Math.floor(num(d.used))); break; }
         case 'tbonus.del': { const o = s.tbonus.get(str(d.id)); if (o) o.deleted = true; break; }
         case 'tbonus.reset': { const o = s.tbonus.get(str(d.id)); if (o) o.used = Math.max(0, Math.floor(num(d.used))); break; }
         case 'reward.hold': s.holds.set(d.itemId, { from: e.at, until: str(d.until) }); break;
@@ -512,8 +515,8 @@
             for (const r of s.restrs.values()) if (r.untilJobs && r.untilJobs.includes(job.id) && !r.endedAt && r.untilJobs.every(id => { const j = s.jobs.get(id); return j && j.status === 'done'; })) { r.endedAt = e.at; r.taskDone = true; }
           } break;
         case 'buy.decline': if (is(buy, 'pending')) set(buy, { status: 'declined', reason: str(d.reason) }); break;
-        case 'buy.counter': if (is(buy, 'pending')) set(buy, { status: 'countered', cost: Math.max(0, num(d.cost)), reason: str(d.reason) }); break;
-        case 'buy.approve': if (is(buy, 'pending')) { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, `Bought: ${buy.title}`); useDiscount(s, buy, e.at); } break;
+        case 'buy.counter': if (is(buy, 'pending')) set(buy, { status: 'countered', cost: Math.max(0, num(d.cost)), base: Math.max(0, num(d.cost)), discounts: [], reason: str(d.reason) }); break;
+        case 'buy.approve': if (is(buy, 'pending')) { set(buy, { status: 'approved', approvedAt: e.at }); post(s, e.at, -buy.cost, boughtText(buy)); useDiscount(s, buy, e.at); } break;
         case 'buy.fulfil': if (is(buy, 'approved')) set(buy, { status: 'delivered' }); break;
         case 'adjust': if (num(d.amount)) post(s, e.at, num(d.amount), str(d.reason)); break;
       }
@@ -530,11 +533,36 @@
     return finalise(s, [], now);
   }
 
+  /* Discount options on a reward: each takes points (or a percentage of the price) off, the worker ticks any number when asking to buy,
+     and they add together (never below 0). The owner's phone works the cost out from the ticked ids, so a worker phone cannot name its own price.
+     One asked for and not yet decided is held against its limit; it counts as used once the purchase is approved. */
+  const rdHeld = (state, o) => [...state.buys.values()].filter(b => ['pending', 'countered'].includes(b.status) && (b.discounts || []).some(x => x.id === o.id)).length;
+  const rdLeft = (state, o) => (o.max > 0 ? Math.max(0, o.max - o.used - rdHeld(state, o)) : null);
+  const rdOpen = (state, o, today) => !!o && !o.deleted && o.on && (!o.from || o.from <= today) && (!o.to || today <= o.to) && rdLeft(state, o) !== 0;
+  const rdOff = (o, base) => (o.kind === 'percent' ? Math.round(base * o.value / 100) : Math.round(o.value));
+  const discountIdsOf = d => [...new Set((Array.isArray(d.discountIds) ? d.discountIds : []).map(str).filter(Boolean))];
+  const discountAll = (state, itemId) => [...state.rdisc.values()].filter(o => o.itemId === itemId && !o.deleted);
+  const discountsFor = (state, item, today) => discountAll(state, item.id).filter(o => rdOpen(state, o, today));
+  function discountCost(state, item, ids, today) {
+    const base = price(state, item, today).points, list = [];
+    let left = base;
+    for (const id of ids) {
+      const o = state.rdisc.get(id);
+      if (!o || o.itemId !== item.id || !rdOpen(state, o, today) || list.some(x => x.id === id)) continue;
+      const off = Math.min(rdOff(o, base), left);
+      left -= off; list.push({ id: o.id, title: o.title, off });
+    }
+    return { base, cost: left, list };
+  }
+  const discountsOk = (s, item, d, at) => { const ids = discountIdsOf(d); return !ids.length || (!!item && ids.every(id => discountsFor(s, item, day(new Date(at))).some(o => o.id === id))); };
+  const boughtText = buy => `Bought: ${buy.title}${(buy.discounts || []).length ? ` (discounts: ${buy.discounts.map(x => `${x.title} -${x.off}`).join(', ')})` : ''}`;
+  function useDiscounts(s, buy) { for (const x of buy.discounts || []) { const o = s.rdisc.get(x.id); if (o) o.used++; } }
   // A discount with a limit ends by itself once that many purchases have been made at its price. 0 means no limit.
   const offerOpen = (o, today) => !!o && o.from <= today && today <= o.to && !(o.max > 0 && o.used >= o.max);
   function useDiscount(s, buy, at) {
     const o = buy.rewardId ? s.offers.get(buy.rewardId) : null;
-    if (offerOpen(o, day(new Date(at))) && buy.cost === o.points) o.used++;
+    if (offerOpen(o, day(new Date(at))) && (buy.base === undefined ? buy.cost : buy.base) === o.points) o.used++;
+    useDiscounts(s, buy);
   }
   /* A task bonus with a limit: approved jobs taken at the bonus price use it up, and ones taken at that price
      and still open are held against it, so no more can be taken than the limit allows. */
@@ -611,6 +639,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { loansDue, loanInterest, activeLoan, savingsDue, saveInterest, saveLocked, tbLeft, tbOpen, bonusAll, bonusesFor, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
+  const api = { loansDue, loanInterest, activeLoan, savingsDue, saveInterest, saveLocked, tbLeft, tbOpen, bonusAll, bonusesFor, discountAll, discountsFor, discountCost, rdLeft, rdOpen, rdOff, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);
