@@ -54,7 +54,7 @@
   /* What a worker may ASK for. Nothing here counts until the owner decides. The owner's phone decides some of these
      itself on import (starting or declining a task, progress notes, worker-started timers); only finishing, failing,
      giving up, purchases, extensions and early lifts wait for the owner. */
-  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'job.bonus', 'rule.break'];
+  const REQUESTS = ['job.accept', 'job.decline', 'job.drop', 'job.submit', 'job.extend', 'job.fail', 'job.log', 'buy.request', 'buy.cancel', 'buy.agree', 'item.suggest', 'restr.lift', 'item.start', 'job.progress', 'job.bonus', 'rule.break', 'save.open', 'save.in', 'save.out'];
   const validEvent = e => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.at === 'string' &&
     !Number.isNaN(Date.parse(e.at)) && !!e.d && typeof e.d === 'object';
   const validRequest = e => validEvent(e) && REQUESTS.includes(e.type);
@@ -72,7 +72,7 @@
   const OPEN = ['offered', 'accepted', 'redo'];
   /* A mandatory task whose deadline has passed: it can no longer just be completed. */
   const expired = (job, t) => !!job && job.mandatory && !!job.due && OPEN.includes(job.status) && new Date(job.due) < new Date(t);
-  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
+  const blank = () => ({ hiddenRestr: new Set(), purged: new Set(), hiddenHist: new Set(), _ev: '', _n: 0, ownerName: 'Owner', workerName: 'Worker', profile: '', agains: new Map(), skips: new Map(), ownerColour: 'green', workerColour: 'orange', ownerSave: 'file', workerSave: 'copy', items: new Map(), fines: new Map(), bonuses: new Map(), themes: new Map(), rules: new Map(), offers: new Map(), tbonus: new Map(), saveTypes: new Map(), savings: new Map(), holds: new Map(), lockdowns: [], restrs: new Map(), restrList: new Map(), jobs: new Map(), buys: new Map(), workerPin: null, ledger: [], balance: 0, decided: new Set(), refused: [], breaks: [], overdraft: { limit: 0, kind: 'none', value: 0, restrs: [] }, odSpell: null, _clock: '' });
   const post = (s, at, amount, reason) => { s.balance += amount; s.ledger.push({ id: s._n++ ? `${s._ev}:${s._n - 1}` : s._ev, at, amount, reason, balance: s.balance }); };
   const reserve = s => { s.reserved = [...s.buys.values()].filter(b => b.status === 'pending' || b.agreeing).reduce((t, b) => t + b.cost, 0); };
 
@@ -123,7 +123,18 @@
           newJob(s, { ...d, due: '', mandatory: false, penalty: 0 }, e.at, 'accepted');
           addBonuses(s, s.jobs.get(d.jobId), bonusIdsOf(d));
         } else if (is(job, 'offered')) { Object.assign(job, { status: 'accepted', acceptedAt: e.at, at: e.at }); addBonuses(s, job, bonusIdsOf(d)); } break;
-      case 'job.bonus': if (is(job, 'accepted', 'redo')) addBonuses(s, job, bonusIdsOf(d)); break;   // the worker adds bonus options to a task they were given
+      case 'job.bonus': if (is(job, 'accepted', 'redo')) addBonuses(s, job, bonusIdsOf(d)); break;
+      // savings: the worker opens an account, pays in or takes out. Until the owner's phone has taken the request, it shows as waiting and moves nothing.
+      case 'save.open': {
+        const t = s.saveTypes.get(str(d.typeId)), id = str(d.accountId);
+        if (!t || s.savings.has(id)) break;
+        const lock = t.secs > 0 ? new Date(+new Date(e.at) + t.secs * 1000).toISOString() : '';
+        s.savings.set(id, { id, typeId: t.id, title: t.title, n: [...s.savings.values()].filter(a => a.typeId === t.id).length + 1, openedAt: e.at, lockUntil: lock, balance: 0, pending: 0, closedAt: '', closedBy: '', history: [], waiting: !!preview });
+        saveMove(s, s.savings.get(id), Math.max(0, num(d.amount)), e.at, preview, 'Opened with');
+        break;
+      }
+      case 'save.in': { const a = s.savings.get(str(d.accountId)); if (a && !a.closedAt) saveMove(s, a, Math.max(0, num(d.amount)), e.at, preview, 'Paid in'); break; }
+      case 'save.out': { const a = s.savings.get(str(d.accountId)); if (a && !a.closedAt) saveMove(s, a, -Math.max(0, num(d.amount)), e.at, preview, 'Taken out'); break; }   // the worker adds bonus options to a task they were given
       case 'job.log': if (!job) { newJob(s, { ...d, due: '', mandatory: false, penalty: 0, sentAt: e.sent || e.at }, e.at, 'submitted'); made(s.jobs, d.jobId); } break;
       case 'job.decline': if (is(job, 'offered') && !job.mandatory) Object.assign(job, { status: 'declined', at: e.at }); break;
       case 'job.progress':
@@ -174,6 +185,9 @@
     const item = s.items.get(d.taskId), free = !item || taskFree(s, item, e.at);
     switch (e.type) {
       case 'job.accept': { const ids = bonusIdsOf(d), it = job ? s.items.get(job.taskId) : item; return (job ? job.status === 'offered' : !!item && !item.archived && free) && (!ids.length || (!!it && bonusOk(s, it, ids, e.at, job))); }
+      case 'save.open': { const t = s.saveTypes.get(str(d.typeId)), amt = +d.amount; return !!t && t.on && !t.deleted && !s.savings.has(str(d.accountId)) && !!str(d.accountId) && Number.isInteger(amt) && amt >= Math.max(1, t.min) && amt <= s.balance && (!(t.max > 0) || amt <= t.max); }
+      case 'save.in': { const a = s.savings.get(str(d.accountId)), t = a && s.saveTypes.get(a.typeId), amt = +d.amount; return !!a && !a.closedAt && !(a.lockUntil && new Date(a.lockUntil) <= new Date(e.at)) && !!t && t.on && !t.deleted && Number.isInteger(amt) && amt >= 1 && amt <= s.balance && (!(t.max > 0) || a.balance + amt <= t.max); }
+      case 'save.out': { const a = s.savings.get(str(d.accountId)), t = a && s.saveTypes.get(a.typeId), amt = +d.amount; return !!a && !a.closedAt && !a.lockUntil && Number.isInteger(amt) && amt >= 1 && amt <= a.balance && (amt === a.balance || a.balance - amt >= ((t && t.min) || 0)); }
       case 'job.bonus': { const ids = bonusIdsOf(d), it = job && s.items.get(job.taskId); return is(job, 'accepted', 'redo') && !!it && ids.length > 0 && bonusOk(s, it, ids, e.at, job); }
       case 'job.log': return !job && (free || (!!item && item.repeat === 'adhoc'));
       case 'job.decline': return is(job, 'offered') && !job.mandatory;
@@ -247,6 +261,48 @@
     }
     s._clock = end.toISOString();
   }
+  /* Savings. Interest is paid into the account at 8am each day from its type's settings at that moment:
+     a fixed number of points, or a percentage of the balance rounded to the nearest whole point (halves up). */
+  function saveInterest(t, balance) {
+    if (!t || !(t.value > 0) || !(balance > 0)) return null;
+    if (t.kind === 'fixed') return { amount: t.value, text: `${t.value} pt${t.value === 1 ? '' : 's'} a day` };
+    const raw = balance * t.value / 100, amount = Math.round(raw + 1e-9);
+    return { amount, text: `${t.value}% of ${balance} pts = ${+raw.toFixed(2)}${amount !== raw ? `, rounded to ${amount} pt${amount === 1 ? '' : 's'}` : ' pts'}` };
+  }
+  /* What the owner's phone has still to record for each open account, up to now: interest for each 8am since the last
+     recorded one (from the type's settings now: the owner's phone records everything due before any change it makes),
+     and the return of everything once the minimum time is over. The worker's phone never works this out for itself. */
+  function savingsDue(s, now) {
+    const out = [], end = new Date(now);
+    for (const a of s.savings.values()) {
+      if (a.closedAt || a.waiting) continue;
+      const t = s.saveTypes.get(a.typeId); let bal = a.balance, total = 0, days = 0, last = '', parts = [];
+      let release = a.lockUntil && new Date(a.lockUntil) <= end ? new Date(a.lockUntil) : null;
+      for (let at = next8(a.paidTo || a.openedAt), k = 0; at <= end && k < 2000; at = next8(at), k++) {
+        if (release && release <= at) break;
+        const i = saveInterest(t, bal), amt = i ? i.amount : 0;
+        bal += amt; total += amt; days++; last = at.toISOString(); if (parts.length < 31) parts.push(amt);
+      }
+      if (days) out.push({ accountId: a.id, kind: 'interest', amount: total, upTo: last, days, text: `Interest for ${days} day${days === 1 ? '' : 's'} to ${last.slice(0, 10)}: ${t && t.kind === 'percent' ? t.value + '% of the balance' : saveRate0(t)}${days > 1 ? ` (${parts.join(' + ')}${days > parts.length ? ' + \u2026' : ''})` : ''} = ${total} pt${total === 1 ? '' : 's'}` });
+      if (release) out.push({ accountId: a.id, kind: 'release', amount: bal, upTo: release.toISOString(), text: 'Minimum time over: everything returned' });
+    }
+    return out;
+  }
+  const saveRate0 = t => (!t || !(t.value > 0) ? 'no interest' : `${t.value} pt${t.value === 1 ? '' : 's'} a day`);
+  const saveLocked = (a, t) => !!a.lockUntil && new Date(t) < new Date(a.lockUntil);
+  function saveMove(s, a, amount, at, preview, word) {
+    if (!amount) return;
+    if (preview) { a.pending += amount; return; }   // waiting for the owner's phone: shown, not moved
+    a.balance += amount; a.history.push({ at, amount, text: `${word} ${Math.abs(amount)} pt${Math.abs(amount) === 1 ? '' : 's'}` }); a.history = a.history.slice(-60);
+    post(s, at, -amount, amount > 0 ? `Saved in ${a.title}` : `Taken out of ${a.title}`);
+    if (a.balance <= 0) { a.balance = 0; a.closedAt = at; a.closedBy = 'emptied'; }
+  }
+  /* The account closes and everything in it goes back to the main balance: at the end of its minimum time, or when the owner closes it. */
+  function saveRelease(s, a, at, why) {
+    const amt = a.balance; a.closedAt = at; a.closedBy = why; a.balance = 0;
+    if (amt > 0) { s.balance += amt; s.ledger.push({ id: 'sv:' + a.id, at, amount: amt, reason: why === 'owner' ? `Savings returned: ${a.title} was closed` : `Savings returned: ${a.title} reached its date`, balance: s.balance }); a.history.push({ at, amount: -amt, text: 'Returned to the main balance' }); }
+    odCheck(s, at, 's' + a.id);
+  }
   function odRestr(s, x, id, at) {
     if (s.purged.has(id)) return;
     s.restrs.set(id, { id, title: x.title, details: x.details, note: '', start: at, end: '', oneOff: false, replaces: '', noEarn: x.noEarn, noBuy: x.noBuy, untilJobs: [], endedAt: '', lifted: false, released: true, at, overdraft: true });
@@ -288,6 +344,22 @@
           if (r && restrStatus(r, e.at) === 'ended') { s.restrs.delete(d.id); s.purged.add(str(d.id)); s.hiddenRestr.delete(str(d.id)); }
           break;
         }
+        // savings account types (owner) and the owner's controls over an account
+        case 'save.type': {
+          const kind = d.kind === 'percent' ? 'percent' : 'fixed', v = Math.max(0, Math.round(+d.value * 100) / 100 || 0), old = s.saveTypes.get(str(d.id));
+          s.saveTypes.set(str(d.id), { id: str(d.id), title: str(d.title).slice(0, 80), details: det(d.details), kind, value: kind === 'percent' ? Math.min(100, v) : Math.round(v), min: Math.max(0, num(d.min)), max: Math.max(0, num(d.max)), secs: Math.max(0, num(d.secs)), on: d.on !== false, deleted: false, created: old ? old.created : e.at });
+          break;
+        }
+        case 'save.typedel': { const t = s.saveTypes.get(str(d.id)); if (t) { t.deleted = true; t.on = false; } break; }
+        case 'save.pay': {   // recorded by the owner's phone: interest into the account, or the return of everything at the end of its minimum time
+          const a = s.savings.get(str(d.accountId));
+          if (!a || a.closedAt) break;
+          if (d.kind === 'interest') { const amt = Math.max(0, num(d.amount)); a.balance += amt; a.earned = (a.earned || 0) + amt; a.paidTo = iso(d.upTo, a.paidTo || ''); if (amt) { a.history.push({ at: e.at, amount: amt, text: str(d.text) }); a.history = a.history.slice(-60); } a.lastInterest = { at: e.at, amount: amt, upTo: a.paidTo }; }
+          else if (d.kind === 'release') saveRelease(s, a, e.at, 'due');
+          break;
+        }
+        case 'save.close': { const a = s.savings.get(str(d.accountId)); if (a && !a.closedAt) saveRelease(s, a, e.at, 'owner'); break; }
+        case 'save.until': { const a = s.savings.get(str(d.accountId)); if (a && !a.closedAt) a.lockUntil = iso(d.until, ''); break; }   // a date already past is returned by the next save.pay
         case 'overdraft.set': {
           const kind = ['percent', 'fixed'].includes(d.kind) ? d.kind : 'none', v = Math.max(0, Math.floor(num(d.value)));
           s.overdraft = { limit: Math.max(0, Math.floor(num(d.limit))), kind, value: kind === 'percent' ? Math.min(100, v) : kind === 'fixed' ? v : 0,
@@ -494,6 +566,6 @@
   }
   const award = (points, accuracy, completeness) => Math.round(points * (accuracy + completeness) / 200);
 
-  const api = { tbLeft, tbOpen, bonusAll, bonusesFor, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
+  const api = { savingsDue, saveInterest, saveLocked, tbLeft, tbOpen, bonusAll, bonusesFor, offerLeft, odCharge, parseDuration, fmtDuration, build, preview, can, validEvent, validRequest, periodKey, price, taskFree, cycle, needs, remaining, rewardFree, held, locked, expired, award, day, restrStatus, restrEnd, earnBlock, buyBlock, timerStatus, timerEnd, COLOURS };
   if (typeof module !== 'undefined') module.exports = api; else root.Logic = api;
 })(this);

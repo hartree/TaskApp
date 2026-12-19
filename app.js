@@ -36,10 +36,22 @@ const stamp = (type, d) => ({ id: uid(), at: new Date().toISOString(), type, d }
 /* Owner: write to the record. */
 function emit(type, d) {
   if (db.role !== 'owner') return;
+  if (type !== 'save.pay') settleSavings(true);   // record the savings interest and returns due so far first, so a change never applies to the past
   db.events.push(stamp(type, d));
   S = L.build(db.events, db.queue);
   save(); render();
   if (type === 'job.grade') setTimeout(askPenaltyEnd, 150);
+}
+/* Owner: the owner's phone is the only place savings interest and returns are worked out. It records what is due as
+   save.pay events; the worker's phone only shows what has been recorded. force also records days that earned nothing,
+   so a later change to the rate or the balance never reaches back to them. */
+function settleSavings(force) {
+  if (!db || db.role !== 'owner' || !S || !S.savings || !S.savings.size) return false;
+  const due = L.savingsDue(S, new Date()).filter(x => force || x.amount > 0 || x.kind === 'release');
+  if (!due.length) return false;
+  for (const x of due) db.events.push(stamp('save.pay', x));
+  S = L.build(db.events, db.queue);
+  return true;
 }
 /* Owner: once every task given with penalty mode is ranked as done, offer to switch it off (asked once per period). */
 const askedEnd = new Set();
@@ -59,7 +71,7 @@ function decide(r, ok, extra = {}) {
 const queued = id => db.queue.find(q => q.id === id);
 /* Requests the owner's phone approves itself on import: starting a task, declining an offered one, progress notes and
    worker-started timers. Only finishing, failing, giving up, purchases, extensions and early lifts wait for the owner. */
-const AUTO = ['item.start', 'job.accept', 'job.decline', 'job.progress', 'job.bonus'];
+const AUTO = ['item.start', 'job.accept', 'job.decline', 'job.progress', 'job.bonus', 'save.open', 'save.in', 'save.out'];
 function autoApprove(fresh) {
   let n = 0;
   for (const r of fresh) {
@@ -76,7 +88,7 @@ const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
 /* What the worker may receive is an allow-list: a new kind of event stays with the owner until someone decides it is shared.
    Every event type must be in exactly one of PRIVATE, SHARED or the worker's requests (tests/hardening.js checks it). */
 const SHARED = ['adjust', 'buy.approve', 'buy.counter', 'buy.decline', 'buy.fulfil', 'decide', 'item.again', 'item.save', 'timer.begin', 'item.skip', 'item.unskip', 'job.grade', 'job.offer', 'job.penalty', 'job.redo', 'job.reject', 'job.terms',
-  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'setup', 'theme.save', 'workerpin.set'];
+  'job.withdraw', 'offer.clear', 'offer.set', 'tbonus.del', 'tbonus.reset', 'tbonus.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'save.close', 'save.pay', 'save.type', 'save.typedel', 'save.until', 'setup', 'theme.save', 'workerpin.set'];
 const shared = e => SHARED.includes(e.type);
 /* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
 function sharedEvents(events, now = new Date()) {
@@ -119,7 +131,7 @@ function form(title, fields, onOk, okLabel = 'Save') {
     if (f.type === 'select') return `<label>${esc(f.label)}<select name="${f.name}">${f.options.map(([val, l]) => `<option value="${esc(val)}"${String(val) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
     if (f.type === 'textarea') return `<label>${esc(f.label)}<textarea name="${f.name}" rows="3"${f.required ? ' required' : ''}>${esc(v)}</textarea></label>`;
     if (f.type === 'password') return `<div class="pw"><label>${esc(f.label)}<input name="${f.name}" type="password"${f.digits ? ' inputmode="numeric" pattern="[0-9]*"' : ''} maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false"${f.required ? ' required' : ''}></label><button type="button" class="quiet" data-reveal="${f.name}" aria-pressed="false">Show</button></div>`;
-    const extra = f.type === 'number' ? ` step="1" inputmode="${f.signed ? 'text' : 'numeric'}"${f.signed ? '' : ' min="0"'} max="1000000"` : ' maxlength="200"';
+    const extra = f.type === 'number' ? ` step="${f.step || 1}" inputmode="${f.signed ? 'text' : f.step ? 'decimal' : 'numeric'}"${f.signed ? '' : ' min="0"'} max="1000000"` : ' maxlength="200"';
     return `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || 'text'}" value="${esc(v)}"${extra}${f.required ? ' required' : ''}></label>`;
   }).join('')}<div class="actions"><button type="submit">${esc(okLabel)}</button><button type="button" class="quiet" data-close>Cancel</button></div></form>`;
   const el = dlg.querySelector('form');
@@ -797,6 +809,61 @@ const acts = {
       { name: 'bonuses', label: 'Bonus options (tick any)', type: 'checks', value: [], options: live.map(o => [o.id, `${o.title}: +${pts(o.points)} extra${o.note ? '. ' + o.note : ''}`]) }
     ], f => { if (!(f.bonuses || []).length) { alert('Tick at least one bonus option.'); return false; } ask('job.bonus', { jobId: id, bonusIds: f.bonuses }); }, 'Add');
   },
+  saveTypeNew: () => saveTypeForm(),
+  saveTypeEdit: id => saveTypeForm(S.saveTypes.get(id)),
+  saveTypeToggle: id => { const t = S.saveTypes.get(id); if (t) emit('save.type', { ...t, on: !t.on }); },
+  saveTypeDel: id => { const t = S.saveTypes.get(id); if (t && confirm(`Delete the account type "${t.title}"? No new accounts can be opened. Accounts already open carry on with its settings until they close.`)) emit('save.typedel', { id }); },
+  saveClose: id => { const a = S.savings.get(id); if (a && confirm(`Close ${saveName(a)} now? Its ${pts(a.balance)} go back to ${WRK()}'s main balance straight away.`)) emit('save.close', { accountId: id }); },
+  saveUntil: id => {
+    const a = S.savings.get(id); if (!a) return;
+    form(`Return date: ${saveName(a)}`, [
+      { type: 'note', label: `Nothing can be taken out before this date and time, and everything goes back to the main balance then. Leave it blank to let ${WRK()} take points out at any time. A time already past returns the points now.` },
+      { name: 'until', label: 'Return date and time', type: 'datetime-local', value: a.lockUntil ? localInput(a.lockUntil) : '' }
+    ], f => { emit('save.until', { accountId: id, until: f.until ? new Date(f.until).toISOString() : '' }); }, 'Save');
+  },
+  saveOpen: () => {
+    const types = saveTypes().filter(t => t.on);
+    if (!types.length) return alert('There are no savings accounts to open just now.');
+    form('Open a savings account', [
+      { type: 'note', label: `Points you pay in cannot be spent until they come back to your main balance. You have ${pts(S.balance)}.` },
+      { name: 'type', label: 'Account', type: 'radios', options: types.map(t => [t.id, t.title, '', [t.details, saveTerms(t)].filter(Boolean).join(' \u00b7 ')]) },
+      { name: 'amount', label: 'Points to pay in now', type: 'number', required: true }
+    ], f => {
+      const t = S.saveTypes.get(f.type), amt = Number(f.amount), r = { id: 'chk', at: new Date().toISOString(), type: 'save.open', d: { accountId: uid(), typeId: f.type, amount: amt } };
+      if (!t) { alert('Choose an account.'); return false; }
+      if (!Number.isInteger(amt) || amt < Math.max(1, t.min)) { alert(`Pay in at least ${pts(Math.max(1, t.min))}, as a whole number.`); return false; }
+      if (t.max > 0 && amt > t.max) { alert(`This account takes at most ${pts(t.max)}.`); return false; }
+      if (amt > S.balance) { alert(`You only have ${pts(S.balance)} to pay in.`); return false; }
+      if (!L.can(S, r)) { alert('That cannot be done just now.'); return false; }
+      ask('save.open', r.d);
+    }, 'Open');
+  },
+  saveIn: id => {
+    const a = S.savings.get(id), t = a && S.saveTypes.get(a.typeId); if (!a) return;
+    const room = t && t.max > 0 ? Math.max(0, t.max - a.balance - Math.max(0, a.pending)) : null;
+    form(`Pay in: ${saveName(a)}`, [
+      { type: 'note', label: `You have ${pts(S.balance)}.${room !== null ? ` It can take ${pts(room)} more.` : ''}${a.lockUntil ? ` Paying in does not change the date your points come back (${when(a.lockUntil)}).` : ''}` },
+      { name: 'amount', label: 'Points to pay in', type: 'number', required: true }
+    ], f => {
+      const amt = Number(f.amount);
+      if (!Number.isInteger(amt) || amt < 1) { alert('Enter a whole number of points, 1 or more.'); return false; }
+      if (amt > S.balance) { alert(`You only have ${pts(S.balance)}.`); return false; }
+      if (room !== null && amt > room) { alert(`It can only take ${pts(room)} more.`); return false; }
+      ask('save.in', { accountId: id, amount: amt });
+    }, 'Pay in');
+  },
+  saveOut: id => {
+    const a = S.savings.get(id), t = a && S.saveTypes.get(a.typeId); if (!a) return;
+    form(`Take out: ${saveName(a)}`, [
+      { type: 'note', label: `It holds ${pts(a.balance)}.${t && t.min > 0 ? ` A part withdrawal must leave at least ${pts(t.min)}; taking it all closes the account.` : ' Taking it all closes the account.'}` },
+      { name: 'amount', label: 'Points to take out', type: 'number', value: a.balance, required: true }
+    ], f => {
+      const amt = Number(f.amount), min = (t && t.min) || 0;
+      if (!Number.isInteger(amt) || amt < 1 || amt > a.balance) { alert(`Enter a whole number from 1 to ${a.balance}.`); return false; }
+      if (amt < a.balance && a.balance - amt < min) { alert(`That would leave ${pts(a.balance - amt)}, below the minimum of ${pts(min)}. Take out less, or all of it.`); return false; }
+      ask('save.out', { accountId: id, amount: amt });
+    }, 'Take out');
+  },
   bonusAdd: id => taskBonusForm(id),
   bonusEdit: id => taskBonusForm('', S.tbonus.get(id)),
   bonusToggle: id => { const o = S.tbonus.get(id); if (o) emit('tbonus.set', { ...o, on: !o.on }); },
@@ -1334,7 +1401,8 @@ function describe(r) {
   const d = r.d, job = S.jobs.get(d.jobId), buy = S.buys.get(d.buyId), item = S.items.get(d.taskId);
   const task = (item && item.title) || (job && job.title) || d.title || queuedTitle(d.jobId) || 'a task';
   const reward = (buy && buy.title) || d.title || 'a reward';
-  return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.progress': `Progress: ${task}`, 'rule.break': `Broke a rule: ${d.title || 'a rule'}`, 'job.log': `Done: ${task}`,
+  return { 'job.accept': `Take on: ${task}`, 'job.decline': `Decline: ${task}`, 'job.drop': `Give up: ${task}`, 'job.submit': `Done: ${task}`, 'job.extend': `More time: ${task}`, 'job.fail': `Failed: ${task}`, 'job.progress': `Progress: ${task}`, 'rule.break': `Broke a rule: ${d.title || 'a rule'}`, 'job.bonus': `Add bonus options: ${task}`,
+    'save.open': `Open savings: ${((S.saveTypes.get(d.typeId) || {}).title) || 'account'}, ${pts(+d.amount || 0)}`, 'save.in': `Pay into savings: ${pts(+d.amount || 0)}`, 'save.out': `Take out of savings: ${pts(+d.amount || 0)}`, 'job.log': `Done: ${task}`,
     'buy.request': `Buy: ${reward}`, 'buy.cancel': `Cancel: ${reward}`, 'buy.agree': `Accept new price: ${reward}`, 'item.suggest': `New ${d.kind === 'reward' ? 'reward' : 'task'}: ${d.title}`, 'item.start': `Start timer: ${(S.jobs.get(d.jobId) || S.buys.get(d.buyId) || {}).title || 'item'}`, 'restr.lift': `Lift early: ${(S.restrs.get(d.restrId) || {}).title || 'restriction'}` }[r.type] + count;
 }
 function queuedTitle(jobId) {
@@ -1539,6 +1607,53 @@ function odSection() {
       (o.restrs.length ? `<p>While below zero: ${o.restrs.map(x => esc(x.title)).join(', ')}. ${owner ? 'They end' : 'These end'} by themselves when the balance is back to 0 or more.</p>${restrPills({ noEarn: o.restrs.some(x => x.noEarn), noBuy: o.restrs.some(x => x.noBuy) })}` : '')
     : now + p(`Off: ${esc(WRK())} cannot go below zero to buy rewards.`);
   return section('Overdraft', [card('Overdraft', odOn() ? '\u2212' + pts(o.limit) : 'Off', body, owner ? btn('Set up overdraft', 'overdraft', '', 'quiet') : '')], '');
+}
+/* ---------- savings accounts ---------- */
+const saveTypes = () => [...S.saveTypes.values()].filter(t => !t.deleted);
+const saveRate = t => !t ? '' : !(t.value > 0) ? 'No interest' : t.kind === 'percent' ? `${t.value}% of the balance a day` : `${pts(t.value)} a day`;
+const saveTerms = t => [saveRate(t) + ', paid in at 8am', t.min > 0 ? `at least ${pts(t.min)} in it` : '', t.max > 0 ? `up to ${pts(t.max)} paid in` : '', t.secs > 0 ? `locked for ${L.fmtDuration(t.secs)} from opening, then everything comes back by itself` : 'take points out at any time'].filter(Boolean).join(' \u00b7 ');
+const saveName = a => `${a.title}${[...S.savings.values()].filter(x => x.typeId === a.typeId).length > 1 ? ' #' + a.n : ''}`;
+const openAccounts = () => [...S.savings.values()].filter(a => !a.closedAt);
+function savingsSection() {
+  const owner = db.role === 'owner', types = saveTypes(), accts = openAccounts(), now = new Date();
+  if (!owner && !accts.length && !types.some(t => t.on)) return '';
+  const total = accts.reduce((n, a) => n + a.balance, 0);
+  const acctCard = a => {
+    const t = S.saveTypes.get(a.typeId), locked = L.saveLocked(a, now), next = L.saveInterest(t, a.balance);
+    const back = a.lockUntil ? (locked ? `<p class="due">Points come back to spend on <b>${esc(when(a.lockUntil))}</b>. Nothing can be taken out before then.</p>` : `<p class="due">Due back now: the points return when ${esc(OWN())}'s phone records it.</p>`) : p('Points can be taken out at any time.');
+    const body = (a.waiting ? `<p class="empty">Waiting for ${esc(OWN())}'s phone to take it.</p>` : '') + (a.pending ? `<p class="empty">Waiting: ${a.pending > 0 ? '+' : ''}${pts(a.pending)}</p>` : '') + back +
+      p(saveTerms(t)) + (a.lastInterest && a.lastInterest.amount ? `<p>Last interest: +${pts(a.lastInterest.amount)}, recorded ${esc(nice(a.lastInterest.at))}</p>` : '') + (next && next.amount > 0 ? `<small>Expected at the next 8am: ${esc(next.text)}</small>` : '') + (a.earned ? `<small> \u00b7 interest so far: ${pts(a.earned)}</small>` : '') + `<small> \u00b7 opened ${esc(nice(a.openedAt))}</small>`;
+    const acts = owner ? btn('Close and return points', 'saveClose', a.id, 'quiet') + btn('Change return date', 'saveUntil', a.id, 'quiet')
+      : a.waiting ? '' : (t && t.on && !t.deleted && (!a.lockUntil || locked) ? btn('Pay in', 'saveIn', a.id) : '') + (!a.lockUntil ? btn('Take out', 'saveOut', a.id, 'quiet') : '');
+    return card(saveName(a), pts(a.balance), body, acts);
+  };
+  const typeCard = t => card(t.title, t.on ? 'Open' : 'Not available', p(t.details) + p(saveTerms(t)) + `<small>${openAccounts().filter(a => a.typeId === t.id).length} open</small>`,
+    btn('Edit', 'saveTypeEdit', t.id, 'quiet') + btn(t.on ? 'Make unavailable' : 'Make available', 'saveTypeToggle', t.id, 'quiet') + btn('Delete', 'saveTypeDel', t.id, 'quiet'));
+  const head = `<p>${accts.length ? `In savings: <b>${pts(total)}</b> in ${accts.length} account${accts.length === 1 ? '' : 's'}. These points cannot be spent until they come back to the main balance.` : (owner ? `${esc(WRK())} has no savings accounts open.` : 'You have no savings accounts yet.')}</p>`;
+  return `<h2>Savings</h2>` + head + accts.map(acctCard).join('') +
+    (owner ? `<h2>Savings account types</h2>${types.map(typeCard).join('') || `<p class="empty">Add the kinds of account ${esc(WRK())} can open.</p>`}<div class="stack">${btn('New account type', 'saveTypeNew', '', 'quiet')}</div>`
+      : (types.some(t => t.on) ? `<div class="stack">${btn('Open a savings account', 'saveOpen', '')}</div>` : ''));
+}
+function saveTypeForm(t) {
+  const x = t || {};
+  form(t ? `Edit: ${t.title}` : 'New savings account type', [
+    { type: 'note', label: `${WRK()} can open any number of accounts of this type. Interest is paid into each account at 8am every day; a change to it applies from the next 8am. A change to the minimum time applies to accounts opened after it.` },
+    { name: 'title', label: 'Name', value: x.title || '', required: true },
+    { name: 'details', label: 'Description (optional)', type: 'textarea', value: x.details || '' },
+    { name: 'kind', label: 'Daily interest', type: 'select', value: x.kind || 'fixed', options: [['fixed', 'A fixed number of points'], ['percent', 'A percentage of the balance (rounded to the nearest point)']] },
+    { name: 'value', label: 'Points, or percentage (decimals allowed, such as 0.5)', type: 'number', step: 'any', value: x.value || 0, required: true },
+    { name: 'min', label: 'Minimum balance (0 = none): the first payment must be at least this, and a part withdrawal cannot leave less', type: 'number', value: x.min || 0, required: true },
+    { name: 'max', label: 'Most that can be paid in, in total (0 = no limit)', type: 'number', value: x.max || 0, required: true },
+    { name: 'lock', label: 'Minimum time before anything can be taken out (e.g. 2w; blank = none)', value: x.secs ? L.fmtDuration(x.secs) : '' }
+  ], f => {
+    const v = Number(f.value), min = Number(f.min), max = Number(f.max), secs = f.lock.trim() ? L.parseDuration(f.lock) : 0;
+    if (!f.title.trim()) { alert('Give it a name.'); return false; }
+    if (!(v >= 0) || (f.kind === 'fixed' && !Number.isInteger(v)) || (f.kind === 'percent' && v > 100)) { alert(f.kind === 'fixed' ? 'Enter the daily points as a whole number, 0 or more.' : 'Enter the percentage from 0 to 100.'); return false; }
+    if (!Number.isInteger(min) || min < 0 || !Number.isInteger(max) || max < 0) { alert('Enter the minimum and maximum as whole numbers, 0 or more.'); return false; }
+    if (max > 0 && min > max) { alert('The minimum is more than the maximum.'); return false; }
+    if (secs === null || secs === undefined || Number.isNaN(secs)) { alert('Type the minimum time like 2w, 10d or 1w 3d, or leave it blank.'); return false; }
+    emit('save.type', { id: t ? t.id : uid(), title: f.title.trim(), details: f.details.trim(), kind: f.kind, value: v, min, max, secs: secs || 0, on: t ? t.on : true });
+  }, t ? 'Save' : 'Add');
 }
 function overdraftForm() {
   const o = S.overdraft, have = new Set(o.restrs.map(x => x.tplId));
@@ -1973,6 +2088,10 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 90, title: 'Savings accounts', items: [
+    ['new', 'owner', 'Set up savings account types on the Points tab: daily interest (fixed points or a percentage of the balance, paid in at 8am), a minimum balance, the most that can be paid in, and an optional minimum time before anything can be taken out. Edit, switch off or delete a type at any time; interest changes apply from the next 8am. You can close any account, returning its points at once, or change its return date.'],
+    ['new', 'worker', 'Open savings accounts on the Points tab. Points you pay in earn interest for each day at 8am, recorded by ' + OWN() + '\'s phone, and cannot be spent until they come back to your main balance. Each account shows its balance, its terms, the last interest paid and, if it has a minimum time, the date your points come back.'],
+  ] },
   { v: 89, title: 'Several bonus options, rated by how much was done', items: [
     ['new', 'worker', 'When you start a task you can tick several bonus options, not just one. On a task ' + OWN() + ' gave you, tap Add bonus options to add any that are open, so the extra work is seen when it is ranked.'],
     ['new', 'owner', 'When you rank a task taken with bonus options, each one has its own percentage (100%, 90%, 75%, 50%, 25% or 0%), and that share of its extra points is added on its own history line. ' + WRK() + ' can also add open bonus options to a task you gave, and your phone accepts those by itself.'],
@@ -2151,7 +2270,7 @@ const screens = {
     Rules: rulebook,
     Penalties: penaltiesScreen,
     Restrictions: restrictionsScreen,
-    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + odSection() + section('History', history(), 'No points yet.'),
+    Points: () => `<div class="stack">${btn('Add or deduct points', 'adjust')}</div>` + odSection() + savingsSection() + section('History', history(), 'No points yet.'),
     Settings: syncScreen
   },
   worker: {
@@ -2160,7 +2279,7 @@ const screens = {
     Tasks: () => `<div class="stack">${btn('Suggest a task or reward', 'suggest')}</div>` + section('My suggestions', suggestions(), 'None waiting.') + taskFilterBar() + grouped('Available tasks', taskList(), itemCard, taskEmpty('No tasks yet.'), 'tasks'),
     Rewards: () => (news().length ? section('New since your last sync', news().map(buyCard), '') + `<div class="stack">${btn('OK, got it', 'seenNews', '', 'quiet')}</div>` : '') + (rewardsOff() ? banner(rewardsOff().text) : `<div class="stack">${btn('Request something else', 'wish')}</div>` + grouped('Rewards', items('reward'), itemCard, 'No rewards yet.', 'rewards')) + section('My requests', buys('pending', 'countered', 'approved', 'delivered', 'declined', 'cancelled').slice(0, 20).map(buyCard), 'None yet.'),
     Restrictions: workerRestrictions,
-    Points: () => odSection() + section('History', history(), 'No points yet.'),
+    Points: () => savingsSection() + odSection() + section('History', history(), 'No points yet.'),
     Settings: syncScreen
   }
 };
@@ -2184,6 +2303,7 @@ function roleIcons() {
 }
 function render() {
   if (busy) { renderPending = true; return; }   // a picker is open: draw again when it is done
+  if (db && db.role === 'owner' && unlocked !== false && settleSavings(false)) save();
   roleIcons();
   if (!db) {
     applyTheme();
