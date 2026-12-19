@@ -327,9 +327,10 @@
         case 'penalty.mode': {
           // periods are kept, so a request made during one stays refused after it ends
           const on = locked(s, e.at);
+          const linked = Array.isArray(d.jobs) ? d.jobs.map(str).filter(Boolean) : [];
           if (!d.until) { if (on) on.until = e.at; }
-          else if (on) on.until = str(d.until);
-          else s.lockdowns.push({ from: e.at, until: str(d.until) });
+          else if (on) { on.until = str(d.until); on.jobs = [...new Set([...(on.jobs || []), ...linked])]; }
+          else s.lockdowns.push({ from: e.at, until: str(d.until), jobs: linked });
           break;
         }
         case 'decide':
@@ -342,6 +343,11 @@
             if (r) r.denied = { at: e.at, reason: str(d.reason) };
           }
           break;
+        case 'timer.begin': {   // the owner starts it on demand, whatever the mode; a fixed one that has already started is left alone
+          const x = job || buy, anchor = x && (x.acceptedAt || x.approvedAt);
+          if (x && x.minutes > 0 && !x.timer && (job ? is(job, 'accepted', 'redo') : is(buy, 'approved', 'delivered')) && !(x.mode === 'fixed' && anchor && +new Date(fixedStart(anchor, x.fixedAt)) <= +new Date(e.at))) x.timer = { start: iso(e.at, e.at) };
+          break;
+        }
         case 'job.offer':
           if (!job) {
             newJob(s, d, e.at, d.mandatory ? 'accepted' : 'offered');
@@ -362,7 +368,7 @@
         case 'job.reject': if (is(job, 'submitted')) set(job, { status: 'rejected', feedback: str(d.feedback) }); break;
         case 'job.grade':
           if (is(job, 'submitted')) {
-            const stop = earnBlock(s, job.sentAt || job.at || e.at), award = stop ? 0 : Math.max(0, num(d.award));   // work done while a no-points restriction was active earns nothing
+            const at0 = job.sentAt || job.at || e.at, stop = earnBlock(s, at0) || (locked(s, at0) ? { title: 'Penalty mode' } : null), award = stop ? 0 : Math.max(0, num(d.award));   // work done while a no-points restriction was active earns nothing
             set(job, { status: 'done', accuracy: num(d.accuracy), completeness: num(d.completeness), award, feedback: str(d.feedback), noPoints: stop ? stop.title : '' });
             post(s, e.at, award, `${job.title} (accuracy ${job.accuracy}%, completeness ${job.completeness}%)${stop ? ` \u2013 no points: ${stop.title}` : ''}`);
             useBonus(s, job);

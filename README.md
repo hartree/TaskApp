@@ -201,6 +201,7 @@ A wrong PIN or passphrase does not close its box. You get a message, the box is 
 - When adding or editing a task or reward you can set a **Timer length** (leave it blank for no timer) and who starts it. Lengths are typed like `1h 30m` or `3w 4d 12h 30m`: see **Typing a length of time** below.
 - **The worker chooses:** after they take a task, or once a reward purchase is approved, they tap **Start 30m timer** (the length shows on the button). It cannot be stopped. Their phone counts down at once. Your phone records the start by itself, with no further approval, the next time you import their file (or by the server), and counts down from the time they pressed it.
 - **Fixed time:** the timer starts by itself at the time of day you set, on the day the task is taken or the reward approved. If that time has already passed, it starts straight away. The worker cannot start or stop it.
+- **You can start it too:** whichever way a timer is set to start, once the task is taken or the reward approved, its card on your phone has **Start timer now**. It starts at that moment (a fixed timer that has already begun is left as it is), and it cannot be stopped. Send an update so the worker sees it running.
 - **Countdown:** it shows on the card on both phones, and running or scheduled timers are listed under **Timers** at the top of your Inbox. A timer is a countdown only: the task can still be marked done at any time, and the reward is not taken away when it ends.
 - One-off tasks and the worker's suggestions have no timer.
 
@@ -228,7 +229,7 @@ A restriction takes no points. It asks the worker to do, or not do, something fo
 - While any restriction is active, a padlock with the number of active restrictions shows in the header bar on both phones. Tap it to open the Restrictions tab. Scheduled ones that have not started are not counted. The pill is bright red with a white padlock and number and a white outline, so it is easy to spot.
 
 ## Penalty mode
-- On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off.
+- On **Penalties**, tap the **Penalty mode** switch and choose when it ends. The worker sees a red banner on **Rewards** and cannot see or buy rewards until then, or until you switch it off. Tasks done while it is on earn 0 points (judged by when the work was sent, so a task sent before it started still earns). When you turn it on you can also tick saved restrictions to start and mandatory tasks to give (they carry no points); once every one of those tasks is ranked as done, you are asked whether to switch penalty mode off. **Change end time** asks only for the time.
 - Send an update when you turn it on or off. Both phones use their own clock.
 
 ## Bonuses and tips

@@ -39,6 +39,16 @@ function emit(type, d) {
   db.events.push(stamp(type, d));
   S = L.build(db.events, db.queue);
   save(); render();
+  if (type === 'job.grade') setTimeout(askPenaltyEnd, 150);
+}
+/* Owner: once every task given with penalty mode is ranked as done, offer to switch it off (asked once per period). */
+const askedEnd = new Set();
+function askPenaltyEnd() {
+  const m = L.locked(S, new Date());
+  if (!m || !(m.jobs || []).length || askedEnd.has(m.from)) return;
+  if (!m.jobs.every(id => { const j = S.jobs.get(id); return j && j.status === 'done'; })) return;
+  askedEnd.add(m.from);
+  if (confirm(`Every task given with penalty mode is now done. Switch penalty mode off now? (${WRK()} can then use rewards again.)`)) emit('penalty.mode', { until: '' });
 }
 /* Worker: ask the owner. */
 function ask(type, d) { db.requests.push(stamp(type, d)); save(); render(); }
@@ -63,7 +73,11 @@ function autoApprove(fresh) {
 }
 const PRIVATE = ['fine.save', 'bonus.save', 'restr.save', 'hist.hide', 'hist.show', 'restr.hide', 'restr.show', 'restr.purge'];
 const RESTR_EVENTS = ['restr.set', 'restr.go', 'restr.end'];
-const shared = e => !PRIVATE.includes(e.type);
+/* What the worker may receive is an allow-list: a new kind of event stays with the owner until someone decides it is shared.
+   Every event type must be in exactly one of PRIVATE, SHARED or the worker's requests (tests/hardening.js checks it). */
+const SHARED = ['adjust', 'buy.approve', 'buy.counter', 'buy.decline', 'buy.fulfil', 'decide', 'item.again', 'item.save', 'timer.begin', 'item.skip', 'item.unskip', 'job.grade', 'job.offer', 'job.penalty', 'job.redo', 'job.reject', 'job.terms',
+  'job.withdraw', 'offer.clear', 'offer.set', 'overdraft.set', 'penalty.mode', 'restr.end', 'restr.go', 'restr.set', 'reward.hold', 'reward.release', 'rule.save', 'setup', 'theme.save', 'workerpin.set'];
+const shared = e => SHARED.includes(e.type);
 /* What the worker may read. A restriction scheduled for later stays out of the shared part until it starts. */
 function sharedEvents(events, now = new Date()) {
   const start = new Map();
@@ -424,6 +438,7 @@ function itemForm(kind, id, preset, after) {
     { name: 'duration', label: 'Timer length (optional, e.g. 1h 30m; blank = no timer)', type: 'text', value: L.fmtDuration(i.secs || 0) },
     { name: 'mode', label: 'When does the timer start?', type: 'select', value: i.mode || 'worker', options: [['worker', `${S.workerName} chooses when to start it`], ['fixed', 'At a fixed time of day']] },
     { name: 'fixedAt', label: 'Fixed start time (only if fixed)', type: 'time', value: i.fixedAt || '' },
+    { type: 'note', label: 'Either way you can start it yourself, at any time, from its card once it is taken on.' },
     ...groupFields(items(kind), i.group)
   ], f => {
     const secs = L.parseDuration(f.duration);
@@ -446,7 +461,7 @@ function gradeForm(j, done, editTitle) {
     { name: 'base', label: 'Points for full marks', type: 'number', value: j.points, required: true },
     { name: 'accuracy', label: 'Accuracy', type: 'select', value: 100, options: marks },
     { name: 'completeness', label: 'Completeness', type: 'select', value: 100, options: marks },
-    ...(L.earnBlock(S, j.sentAt || j.at || new Date()) ? [{ type: 'note', label: `\u201c${L.earnBlock(S, j.sentAt || j.at || new Date()).title}\u201d stops ${WRK()} earning points, and it was active when this was done, so it will earn 0 points whatever you enter.` }] : []),
+    ...(L.earnBlock(S, j.sentAt || j.at || new Date()) ? [{ type: 'note', label: `\u201c${L.earnBlock(S, j.sentAt || j.at || new Date()).title}\u201d stops ${WRK()} earning points, and it was active when this was done, so it will earn 0 points whatever you enter.` }] : L.locked(S, j.sentAt || j.at || new Date()) ? [{ type: 'note', label: `Penalty mode was on when this was done, so it will earn 0 points whatever you enter.` }] : []),
     { name: 'award', label: 'Points to award (you can override)', type: 'number', value: j.points, required: true },
     { name: 'feedback', label: 'Feedback (optional)', type: 'textarea' }
   ], f => done({ accuracy: +f.accuracy, completeness: +f.completeness, award: +f.award, feedback: f.feedback }, f.title && f.title.trim()), 'Award points');
@@ -578,6 +593,10 @@ const acts = {
     if (!ok) { try { ok = (await Notification.requestPermission()) === 'granted'; } catch (e) { ok = false; } }
     if (!ok) return alert('Notifications are not allowed for Task Track, so the badge cannot be shown. Allow them in Settings > Notifications, then try again.');
     setBadgePref(true); badgeLast = -1; updateBadge(); render();
+  },
+  beginTimer: id => {   // owner: start a task's or reward's timer now, whatever its start setting
+    const x = S.jobs.get(id) || S.buys.get(id);
+    if (x && confirm(`Start the ${dur(x)} timer for "${x.title}" now? It cannot be stopped once it is running.`)) emit('timer.begin', S.jobs.has(id) ? { jobId: id } : { buyId: id });
   },
   startTimer: id => {
     const x = S.jobs.get(id) || S.buys.get(id);
@@ -1143,6 +1162,8 @@ function timerLine(x) {
   return `<small>${dur(x)} timer: ${x.mode === 'fixed' ? `starts at ${esc(x.fixedAt)} on the day` : 'not started yet'}</small>`;
 }
 const canStart = x => x.minutes > 0 && x.mode === 'worker' && !x.timer;
+/* Owner: a timer that has not started (or is waiting for its fixed time) can be started now. */
+const canBegin = x => x.minutes > 0 && ['idle', 'scheduled'].includes(L.timerStatus(x, new Date()));
 const progressLine = j => {
   if (!j.updates || !j.updates.length || !['accepted', 'redo', 'submitted'].includes(j.status)) return '';
   const pct = Math.max(0, Math.min(100, +j.progress || 0));
@@ -1153,7 +1174,7 @@ function jobCard(j) {
   const label = { offered: 'Requested', accepted: 'In progress', redo: 'Redo', submitted: 'Awaiting ranking', done: 'Ranked', rejected: 'Rejected', declined: 'Declined', dropped: 'Given up', withdrawn: 'Withdrawn', failed: 'Failed' }[j.status];
   let a = '';
   if (owner && j.status === 'submitted') a = btn('Rank', 'grade', j.id) + btn('Redo', 'redo', j.id, 'quiet') + btn('Reject', 'reject', j.id, 'quiet');
-  else if (owner && OPEN.includes(j.status)) a = btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
+  else if (owner && OPEN.includes(j.status)) a = (['accepted', 'redo'].includes(j.status) && canBegin(j) ? btn(`Start ${dur(j)} timer now`, 'beginTimer', j.id) : '') + btn('Deadline / mandatory', 'terms', j.id, 'quiet') + btn('Withdraw', 'withdraw', j.id, 'quiet');
   else if (!owner && j.status === 'offered') a = btn('Start task', 'accept', j.id) + btn('Decline', 'decline', j.id, 'quiet');
   else if (!owner && L.expired(j, new Date())) a = j.extension ? `<span class="empty">Extension to ${esc(when(j.extension))} requested</span>` : btn('Request extension', 'extend', j.id) + btn('Mark as failed', 'fail', j.id, 'quiet');
   else if (!owner && ['accepted', 'redo'].includes(j.status)) a = btn('Mark done', 'submit', j.id) + btn('Update progress', 'progress', j.id, 'quiet') + (canStart(j) ? btn(`Start ${dur(j)} timer`, 'startTimer', j.id) : '') + (j.mandatory ? '' : btn('Give up', 'drop', j.id, 'quiet'));
@@ -1169,6 +1190,7 @@ function buyCard(b) {
   else if (!owner && b.status === 'countered' && !b.agreeing) a = (rewardsOff() ? '' : btn('Accept price', 'agree', b.id)) + btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && b.status === 'pending') a = btn('Cancel', 'cancelBuy', b.id, 'quiet');
   else if (!owner && ['approved', 'delivered'].includes(b.status) && canStart(b)) a = btn(`Start ${dur(b)} timer`, 'startTimer', b.id);
+  else if (owner && ['approved', 'delivered'].includes(b.status) && canBegin(b)) a = btn(`Start ${dur(b)} timer now`, 'beginTimer', b.id);
   return card(b.title, pts(b.cost), `<small>${label}${b.waiting ? ' (waiting for ' + OWN() + ')' : ''} · ${nice(b.at)}</small>` + (['approved', 'delivered'].includes(b.status) ? timerLine(b) : '') + p(b.reason), a);
 }
 /* Owner only: a line can be hidden from the list with the closed eye. That only hides the line, the points stay.
@@ -1502,19 +1524,36 @@ function applyTheme(preview) {
 }
 const banner = text => `<p class="banner" role="alert">${esc(text)}</p>`;
 function penaltyModeForm() {
-  form('Penalty mode', [
-    { type: 'note', label: WRK() + ' cannot see or buy rewards until this time, or until you turn it off.' },
-    { name: 'until', label: 'Ends at', type: 'datetime-local', required: true }
-  ], f => {
+  const on = L.locked(S, new Date()), rs = restrList(), ts = items('task').filter(t => !t.archived);
+  const fields = [
+    { type: 'note', label: WRK() + ' cannot see or buy rewards until this time, or until you turn it off, and tasks done while it is on earn 0 points.' },
+    { name: 'until', label: 'Ends at', type: 'datetime-local', required: true }];
+  if (!on) {   // choices made when it starts; changing the end time later only asks for the time
+    if (rs.length) fields.push({ name: 'restrs', label: 'Restrictions to apply (tick any)', type: 'checks', value: [], options: rs.map(x => [x.id, restrLabel(x)]) });
+    if (ts.length) fields.push({ name: 'tasks', label: 'Mandatory tasks to give (tick any)', type: 'checks', value: [], options: ts.map(x => [x.id, x.title]) },
+      { name: 'due', label: 'Deadline for the tasks (optional)', type: 'datetime-local' });
+    fields.push({ name: 'note', label: 'Note for ' + WRK() + ' (optional)', type: 'textarea' });
+  }
+  form('Penalty mode', fields, (f, el, close) => {
     if (!(new Date(f.until) > new Date())) { alert('Choose a date and time in the future.'); return false; }
-    emit('penalty.mode', { until: new Date(f.until).toISOString() });
+    const until = new Date(f.until).toISOString();
+    if (on) return void emit('penalty.mode', { until });
+    if (!dueOk(f.due)) return false;
+    const tasks = (f.tasks || []).map(id => S.items.get(id)).filter(Boolean), tpls = (f.restrs || []).map(id => S.restrList.get(id)).filter(Boolean);
+    const note = (f.note || '').trim(), jobIds = tasks.map(() => uid());
+    const before = () => {
+      emit('penalty.mode', { until, jobs: jobIds });
+      tasks.forEach((t, k) => emit('job.offer', { jobId: jobIds[k], title: t.title, points: 0, period: 'once', note: ['Given because penalty mode was turned on.', t.details, note].filter(Boolean).join('\n\n'), due: f.due, mandatory: true, penalty: 0 }));
+    };
+    const start = new Date();
+    placeRestrictions(tpls.map(t => ({ title: t.title, details: t.details, note, start, end: t.secs > 0 ? new Date(+start + t.secs * 1000) : '', oneOff: false, noEarn: !!t.noEarn, noBuy: !!t.noBuy })), close, before);
   }, 'Set');
 }
 /* Worker: false, with a message, if penalty mode started while their screen was open. */
 /* Why the worker cannot buy rewards right now: penalty mode, or a running restriction that stops buying. Null if they can. */
 function rewardsOff() {
   const now = new Date(), m = L.locked(S, now);
-  if (m) return { text: `Rewards are unavailable until ${when(m.until)}.` };
+  if (m) return { text: `Rewards are unavailable until ${when(m.until)}, and tasks earn no points until then.` };
   const r = L.buyBlock(S, now); if (!r) return null;
   const end = L.restrEnd(r);
   return { text: `Rewards are unavailable while \u201c${r.title}\u201d is active${isFinite(end) ? ` (until ${when(new Date(end))})` : `, until ${OWN()} lifts it`}.` };
@@ -1797,10 +1836,10 @@ const fineWhat = f => [f.points > 0 ? '\u2212' + pts(f.points) : '', (f.restrIds
 function penaltiesScreen() {
   const cardOf = f => card(f.title, f.points > 0 ? `\u2212${pts(f.points)}` : f.restrId ? (f.restrIds.length > 1 ? `${f.restrIds.length} restrictions` : 'Restriction') : 'Task', (f.points > 0 && (f.restrId || (f.taskIds || []).length) ? `<small>Deducts ${pts(f.points)}</small>` : '') + (f.restrId ? `<small>Applies: ${f.restrIds.map(id => esc(S.restrList.get(id) ? restrLabel(S.restrList.get(id)) : 'a deleted restriction')).join(', ')}</small>` : '') + ((f.taskIds || []).length ? `<small>Mandatory ${f.taskIds.length > 1 ? 'tasks' : 'task'}: ${f.taskIds.map(id => esc(S.items.get(id) && !S.items.get(id).archived ? S.items.get(id).title : 'a removed task')).join(', ')}${f.restrId ? ' (restrictions last until you confirm done)' : ''}</small>` : ''), btn('Apply', 'applyFine', f.id) + btn('Edit', 'editFine', f.id, 'quiet') + btn('Duplicate', 'dupFine', f.id, 'quiet') + btn('Delete', 'delFine', f.id, 'quiet'));
   const on = L.locked(S, new Date());
-  const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards.`) : ''}
+  const mode = `<h2>Penalty mode</h2>${on ? banner(`ON until ${when(on.until)}. ${S.workerName} cannot use rewards and earns no points.`) : ''}
     <button type="button" role="switch" aria-checked="${!!on}" class="switch" data-act="penaltyMode" data-id=""><span>Penalty mode</span><b>${on ? 'On' : 'Off'}</b></button>
     ${on ? `<div class="stack">${btn('Change end time', 'penaltyUntil', '', 'quiet')}</div>` : ''}
-    <p class="empty">Blocks all rewards for ${esc(WRK())} until the time you set. Send an update when you turn it on or off.</p>`;
+    <p class="empty">Blocks all rewards for ${esc(WRK())} until the time you set, and tasks done while it is on earn 0 points. When you turn it on you can also apply restrictions and give mandatory tasks. Once every one of those tasks is done you are asked whether to turn it off. Send an update when you turn it on or off.</p>`;
   return mode + `<div class="stack">${btn('New penalty', 'newFine')}</div>` + grouped('Common penalties', fines(), cardOf, 'Add the penalties you use often, such as "Late to start" or "Left a mess".', 'penalties') +
     '<p class="empty">' + WRK() + ' never sees this list. When you apply one, they see that deduction after your next update.</p>';
 }
@@ -1848,6 +1887,17 @@ function syncScreen() {
    (the penalties list, bonuses, scheduled restrictions, hiding history) MUST be 'owner', or it would tell the worker it exists.
    Add a release here, with the same number as VERSION in sw.js, whenever an app file changes. tests/whatsnew.js checks both. */
 const NOTES = () => [
+  { v: 87, title: 'Start a timer on demand', items: [
+    ['new', 'owner', 'A task or reward with a timer now has a Start timer now button on its card for you, whether it starts when ' + WRK() + ' chooses or at a fixed time. Send an update so ' + WRK() + ' sees it running.'],
+    ['new', 'worker', 'Your timer can now also be started by ' + OWN() + ', as well as by you or at its fixed time. It counts down as usual once it begins.'],
+  ] },
+  { v: 86, title: 'Penalty mode earns no points', items: [
+    ['new', 'both', 'Tasks done while penalty mode is on now earn 0 points, as well as rewards being unavailable. A task finished before it started still earns as usual.'],
+    ['new', 'owner', 'Turning penalty mode on now lets you tick restrictions to apply and mandatory tasks to give. When every one of those tasks is ranked as done, you are asked whether to switch penalty mode off.'],
+  ] },
+  { v: 85, title: 'Security tidy-up', items: [
+    ['fix', 'both', 'Behind-the-scenes hardening: new kinds of record now stay private by default, and the page is told to refuse extra base addresses, plug-ins and native form posts.'],
+  ] },
   { v: 84, title: 'Safer names', items: [
     ['fix', 'both', 'Names and the install type can no longer carry markup: the characters < > and " are dropped when a name is read, so a name can never change how a screen is drawn.'],
   ] },
